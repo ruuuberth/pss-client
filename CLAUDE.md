@@ -62,7 +62,8 @@ api.pixelstarships.com       UserService / ShipService / DesignService / TaskSer
 - Comments, docstrings, UI text and test names are mainly in **Spanish** — match that when editing in place.
 - Derived stats come from the disassembled client, not guesses. Before changing checksums, stat formulas or game-mechanics assumptions, read `docs/REVERSE-ENGINEERING.md`.
 - Frontend (`frontend/index.html`): colors must come from the `:root` CSS variables and `<tbody>` rows must be built with the `row()` helper. `tests/test_frontend_html.py` enforces both — it is a static regex check on the source, so keep the source patterns it greps for.
-- Commits use Conventional Commits prefixes (`feat:`, `fix:`, `docs:`, `ci:`) and often reference issues (`feat: issue #7 — …`). `develop` is the base branch.
+- Commits use Conventional Commits prefixes (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`) and often reference issues (`feat: issue #7 — …`). `develop` is the base branch.
+- **Commit messages are written in Spanish** (subject and body), matching the repository history — write them in Spanish even when the surrounding prose is in another language. The prefix stays the Conventional Commits type in English (`feat:`, `fix:`, `docs:`…), the description is Spanish.
 
 ## Testing
 

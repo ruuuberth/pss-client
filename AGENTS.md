@@ -29,6 +29,7 @@ Cliente no oficial de Pixel Starships: backend Python (`aiohttp` + XML), gateway
 - Salvo `/` y `/health`, los endpoints del gateway son POST JSON con `session_token`; sesión inválida devuelve 401 estructurado y errores PSS 400/500 con `detail`. Al cambiar el contrato, actualiza `docs/API.md`.
 - Frontend vanilla en `frontend/index.html`: sesión y catálogo en `localStorage`, colores mediante variables de `:root` y filas de `<tbody>` mediante `row()`; `test_frontend_html.py` comprueba estas dos últimas reglas.
 - `develop` es la rama base. Los commits usan prefijos `feat:`, `fix:`, `docs:`, `ci:` y suelen referenciar issues (`feat: issue #3 — …`).
+- **Los mensajes de commit se escriben en español** (asunto y cuerpo), igual que el historial del repo, aunque el texto circundante esté en otro idioma. El prefijo sigue siendo el tipo de Conventional Commits (`feat:`, `fix:`, `docs:`…); la descripción va en español.
 - Consulta `docs/REVERSE-ENGINEERING.md` antes de cambiar checksums, fórmulas de stats o supuestos sobre mecánicas del juego.
 
 ## Pitfalls específicos de PSS
