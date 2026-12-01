@@ -117,8 +117,8 @@ Campos derivados y qué significan:
 - `immunity` — inmunidad PvP derivada de `ImmunityDate` (UTC): `{active: bool, until: "2026-10-04T19:06:36", raw: …}` (issue #4).
 - `shield_info.max_shield` / `ship.max_shield` — escudo máximo de hangar: `Σ capacity × 100` de las salas Shield (issue #8).
 - `shield_info.rooms` — las salas que aportan ese máximo, con su `capacity` del catálogo.
-- `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7).
-- `characters[].base_max_hp` / `hp_gym_bonus` — base interpolado antes del bonus y porcentaje de gym, presentes cuando hay mejora.
+- `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7). **Sin entrenamiento** conserva el base con un decimal (`6.3`, no `6`).
+- `characters[].base_max_hp` / `hp_gym_bonus` — base interpolado antes del bonus y porcentaje de gym, presentes cuando hay mejora (`null` sin gym).
 - `rooms[].name/type/level/category` — resueltos del catálogo (p. ej. `"Med Bay Lv6"`, `"Reactor"`, `"Computer"`).
 
 Response (recortado):

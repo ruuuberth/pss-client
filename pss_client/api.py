@@ -396,6 +396,20 @@ async def user_me(req: SessionRequest):
 
 # --- Ship -------------------------------------------------------------------- #
 
+def _capacity_as_int(value) -> int:
+    """Lee una capacity del catálogo como entero, tolerando valores no numéricos.
+
+    El catálogo puede traer cadenas vacías o no numéricas en `Capacity`; un
+    ValueError aquí dentro del join dejaría todo el enriquecimiento a cero,
+    así que se degrada a 0 sala por sala.
+    """
+    try:
+        return int(float(value or 0))
+    except (TypeError, ValueError):
+        logger.warning("[ship/info] capacity no numérica en el catálogo: %r", value)
+        return 0
+
+
 @app.post("/ship/info")
 async def get_ship_info(req: SessionRequest):
     """Obtiene la información de la nave del usuario autenticado."""
@@ -425,7 +439,7 @@ async def get_ship_info(req: SessionRequest):
         # XML siempre); lo computa el motor de batalla desde estas rooms.
         # (diagnóstico 2026-10-03, ver issue #1)
         shield_rooms = []
-        char_max_hp: dict[int, int] = {}
+        char_max_hp: dict[int, float] = {}
         char_base_max_hp: dict[int, float] = {}
         try:
             dhttp = PssHttpClient()
@@ -472,7 +486,7 @@ async def get_ship_info(req: SessionRequest):
             # hangar (issue #8).
             shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
             capacity_sum = sum(
-                int(float(r["capacity"] or 0)) for r in shield_rooms
+                _capacity_as_int(r["capacity"]) for r in shield_rooms
             )
             max_shield = capacity_sum * 100
             # info extendida de habitaciones: nombre, tipo y nivel del catálogo
