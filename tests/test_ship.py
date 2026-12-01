@@ -67,8 +67,28 @@ def test_max_hp_bonus_scale_matches_getmaxhpforlevel():
     # el redondeo del base ocurre antes de aplicar el bonus
     assert max_hp_for(6.6, 20) == 8  # round(6.6)=7; 7*1.2 truncado = 8
     assert max_hp_for(6.3, 22) == 7  # g=22 sobre base 6
-    # sin gym: bonus nulo, el valor no cambia
-    assert max_hp_for(6.6, 0) == 7
     # mejora pequeña: por debajo del umbral de 1 HP por el redondeo a enteros
     assert max_hp_for(6.3, 4) == 6  # g=4 → 6.24 → 6
     assert max_hp_for(25.0, 4) == 26  # base alta: g=4 sí mueve el entero
+
+
+def test_max_hp_sin_gym_conserva_el_base_con_un_decimal():
+    """Sin bonus de gym el max HP conserva el base interpolado con 1 decimal.
+
+    El truncado a entero del PR #21 hacía pasar 6.3 → 6 en la UI de
+    Tripulación para los personajes sin entrenamiento (regresión del review).
+    """
+    assert max_hp_for(6.3282, 0) == 6.3
+    assert max_hp_for(6.6, 0) == 6.6
+    assert max_hp_for(25.04, 0) == 25.0
+
+
+def test_max_hp_redondea_como_mathf_roundtoint():
+    """El redondeo a entero es half-away-from-zero, como Mathf.RoundToInt.
+
+    El round() de Python hace banker's rounding (round(6.5) == 6), que no
+    coincide con el Mathf.RoundToInt del juego (6.5 → 7).
+    """
+    assert max_hp_for(6.5, 20) == 8  # 7 * 1.2 = 8.4 → 8
+    assert max_hp_for(7.5, 0) == 7.5  # sin gym conserva el decimal
+    assert max_hp_for(5.5, 20) == 7  # 6 * 1.2 = 7.2 → 7

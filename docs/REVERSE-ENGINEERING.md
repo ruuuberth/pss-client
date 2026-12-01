@@ -104,6 +104,10 @@ Itera las rooms; para cada una con `get_RoomType() == 6` (`public const RoomType
 - `PSCharacter.CharacterStats.HPAtLvl` (RVA 0x3871140): llama a `GetStatForLevel` y aplica `get_HP() = (HPAtLvl(level) + tempHP) × modHP` con `tempHP=modHP=1.0` fuera de batalla (constantes en 0x13677b0).
 - Fórmula implementada en `designs.max_hp_for` (RVA 0x3853E20):
   `max_hp = round(stat_for_level(level, Hp, FinalHp, MaxCharLevel, ProgressionType)) × (100 + HpImprovement) // 100`.
+  El redondeo a entero es **half-away-from-zero** como `Mathf.RoundToInt` del juego
+  (`6.5 → 7`), no el banker's rounding de `round()` de Python (`6.5 → 6`).
+- Sin entrenamiento (`HpImprovement == 0`) el bonus no aplica: `max_hp` conserva el base
+  con un decimal (`round(base, 1)`), que es lo que muestra el juego.
 - `ship.py` parsea los 9 `*Improvement` + `BoostLevel` + `Fatigue`; `api.py` usa el base redondeado para devolver `base_max_hp` y el porcentaje en `hp_gym_bonus`, y el frontend muestra el desglose en Tripulación.
 - Pendiente: verificación E2E contra los valores que muestra el juego para 2-3 personajes.
 
@@ -112,7 +116,7 @@ Itera las rooms; para cada una con `get_RoomType() == 6` (`public const RoomType
 - **El escudo de la nave solo existe EN BATALLA** (issues #1 y #4, verificado por tres vías): `Shield="0"` en las 26 respuestas de `GetShipByUserId` del log, también en `InspectShipViaShipId`; `get_Shield`/`HasActiveShieldDefense` son de `ShipBattleEntity` y el panel de escudo (`playerShieldPanel`) vive en `BattleSceneUIManager` (HUD de combate); pssapi mapea un único campo `Shield`. `ProduceShield`/`RegenerateShields` son código de batalla que computa el escudo en vivo desde las salas.
 - **`ImmunityDate` = inmunidad PvP**: hasta cuándo la nave no puede ser atacada — el juego la llama *"immunity shields"* ("You can use immunity shields to prevent your ship from being attacked while you are away"). Es el único valor de "protección" real fuera de batalla; viaja en el XML del Ship y debe interpretarse en **UTC**. Permanece con `active=False` tras vencer (issue #4).
 - **`Hp` del casco es el daño pendiente de reparar** (real, no un bug): no se regenera con el tiempo; se repara con el botón del juego (issue #1).
-- El Resumen muestra **`max_shield`** derivado de las salas Shield, no el `Shield=0` del XML (issue #8): `Σ Capacity × 100`.
+- El Resumen muestra **`max_shield`** derivado de las salas Shield, no el `Shield=0` del XML (issue #8): `Σ Capacity × 100`. Una `Capacity` no numérica en el catálogo se interpreta como 0 sala (no aborta el resto del enriquecimiento de `/ship/info`).
 - **El catálogo de diseños** (`DesignService`): flujo de 3 pasos — `SettingService/GetLatestVersion4` da las versiones actuales de cada catálogo; `ListAllStaticDesigns` (~13.5 MB) trae habitaciones/personajes/naves; `ListAllDynamicDesigns` trae misiones e items. Las respuestas son **base64(gzip(XML))** aunque el Content-Type diga `application/xml`, y **con versiones en 0 la API devuelve el catálogo VACÍO** — hay que pedir primero las versiones del Setting (commit `d7dc189`). Conteos verificados: 554 `CharacterDesign`, 798 `RoomDesign`, 228 `TaskDesign`, 2588 `ItemDesign` (issue #2).
 - **Lección de parseo XML** (commit `7a7fc7f`): los atributos usan capitalización exacta (`BattleCharacterHp`, no `BattleCharacterHP`); verificar contra los raw models de pssapi antes de asumir. El nombre del personaje viaja como `CharacterName` (no `Name`).
 
