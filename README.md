@@ -68,10 +68,10 @@ Si instalaste pss-client **antes** del commit `d9aebeb`, tu navegador guarda tod
 
 | | Formato | Estabilidad |
 |---|---|---|
-| ❌ Antes | `sess_{user_id}_{access_token[:16]}` | Rotaba con cada renovación del accessToken (~45 min) |
+| ❌ Antes | `sess_{user_id}_{access_token[:16]}` | Quedaba huérfano tras renovar **y reiniciar** el servidor |
 | ✅ Ahora | `sess_{user_id}_{uuid5(email)}` | Estable para siempre, no depende de ningún token interno |
 
-**Qué pasó:** el formato viejo derivaba del `accessToken`, que el gateway renueva cada ~45 min y caduca a ~52 min. Tras una renovación y un reinicio del servidor, `_restore_sessions` restauraba la sesión con el token nuevo y el `session_token` guardado en el navegador quedaba huérfano → `401` en `/user/me` → re-login obligatorio aunque el `refreshToken` de `~/.pss-client/tokens.json` siguiera siendo válido (secuencia completa en el issue #5).
+**Qué pasó:** el formato viejo derivaba del `accessToken`. Al reiniciar el servidor, `_restore_sessions` reconstruía la clave con el token **nuevo** y el `session_token` guardado en el navegador quedaba huérfano → `401` en `/user/me` → re-login obligatorio aunque el `refreshToken` de `~/.pss-client/tokens.json` siguiera siendo válido (secuencia completa en el issue #5).
 
 **Cómo te afecta:** no hay que hacer nada salvo **un re-login, normalmente una sola vez**. Al actualizar, el primer arranque del dashboard devolverá `401` con `reason: session_expired` y el login mostrará el aviso *"Sesión expirada, inicia sesión de nuevo"* (desde PR #10 no se limpia la sesión en silencio). Al iniciar sesión de nuevo se genera el `session_token` nuevo y estable, que sobrevive renovaciones y reinicios sin pedírtelo otra vez. El `refreshToken` persistido no se ve afectado por esta migración.
 
