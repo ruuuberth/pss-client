@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import gzip
 import logging
-import math
 import xml.etree.ElementTree as ET
 
 from .transport import PssHttpClient
@@ -227,17 +226,6 @@ def stat_for_level(level: int, basic: float, final: float,
     return pct * float(final) + (1 - pct) * float(basic)
 
 
-def _round_to_int(value: float) -> int:
-    """Redondeo half-away-from-zero, como Mathf.RoundToInt del juego.
-
-    El round() de Python hace banker's rounding (round(6.5) == 6), que
-    difiere del RoundToInt de Unity (6.5 → 7).
-    """
-    if value >= 0:
-        return int(math.floor(value + 0.5))
-    return int(math.ceil(value - 0.5))
-
-
 def max_hp_for(base: float, gym_bonus: int) -> float:
     """Aplica el bonus de gym (HpImprovement) al HP base de un personaje.
 
@@ -250,7 +238,14 @@ def max_hp_for(base: float, gym_bonus: int) -> float:
     Sin entrenamiento (gym_bonus == 0) el bonus no cambia el valor: se
     devuelve el base con su decimal (`round(base, 1)`), que es lo que el
     juego muestra y lo que devolvía esta ruta antes de aplicar el gym.
+
+    Modo de redondeo: se usa el `round()` de Python, que es *banker's
+    rounding* (ToEven, `6.5 → 6`). Es el mismo modo de la implementación
+    pública de `Mathf.RoundToInt` de Unity — `(int)Math.Round(f)`, y
+    `Math.Round` es ToEven por defecto —, así que no se necesita un
+    redondeo half-away-from-zero. Queda pendiente confirmar contra el
+    binario (RVA 0x3853E20) que el juego no usa una variante propia.
     """
     if not gym_bonus:
         return round(base, 1)
-    return _round_to_int(base) * (100 + gym_bonus) // 100
+    return round(base) * (100 + gym_bonus) // 100

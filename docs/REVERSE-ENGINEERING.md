@@ -104,8 +104,12 @@ Itera las rooms; para cada una con `get_RoomType() == 6` (`public const RoomType
 - `PSCharacter.CharacterStats.HPAtLvl` (RVA 0x3871140): llama a `GetStatForLevel` y aplica `get_HP() = (HPAtLvl(level) + tempHP) × modHP` con `tempHP=modHP=1.0` fuera de batalla (constantes en 0x13677b0).
 - Fórmula implementada en `designs.max_hp_for` (RVA 0x3853E20):
   `max_hp = round(stat_for_level(level, Hp, FinalHp, MaxCharLevel, ProgressionType)) × (100 + HpImprovement) // 100`.
-  El redondeo a entero es **half-away-from-zero** como `Mathf.RoundToInt` del juego
-  (`6.5 → 7`), no el banker's rounding de `round()` de Python (`6.5 → 6`).
+  El redondeo a entero usa el `round()` de Python, **banker's rounding (ToEven)**:
+  `6.5 → 6`. Es el mismo modo de la implementación pública de `Mathf.RoundToInt`
+  de Unity (`(int)Math.Round(f)`, y `Math.Round` es ToEven por defecto — verificado
+  en [UnityCsReference, Runtime/Export/Math/Mathf.cs](https://github.com/Unity-Technologies/UnityCsReference/blob/master/Runtime/Export/Math/Mathf.cs)),
+  **no** half-away-from-zero. Queda pendiente confirmar contra el binario que el RVA
+  no use una variante propia; mientras tanto se sigue la implementación pública.
 - Sin entrenamiento (`HpImprovement == 0`) el bonus no aplica: `max_hp` conserva el base
   con un decimal (`round(base, 1)`), que es lo que muestra el juego.
 - `ship.py` parsea los 9 `*Improvement` + `BoostLevel` + `Fatigue`; `api.py` usa el base redondeado para devolver `base_max_hp` y el porcentaje en `hp_gym_bonus`, y el frontend muestra el desglose en Tripulación.

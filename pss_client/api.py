@@ -5,6 +5,7 @@ Los demás métodos (device-key, steam, checksum debug) fueron eliminados a peti
 """
 
 import logging
+import math
 import sys
 
 from fastapi import FastAPI, HTTPException, Depends
@@ -397,17 +398,25 @@ async def user_me(req: SessionRequest):
 # --- Ship -------------------------------------------------------------------- #
 
 def _capacity_as_int(value) -> int:
-    """Lee una capacity del catálogo como entero, tolerando valores no numéricos.
+    """Lee una capacity del catálogo como entero, tolerando valores no usables.
 
     El catálogo puede traer cadenas vacías o no numéricas en `Capacity`; un
-    ValueError aquí dentro del join dejaría todo el enriquecimiento a cero,
-    así que se degrada a 0 sala por sala.
+    error aquí dentro del join dejaría todo el enriquecimiento a cero, así que
+    se degrada a 0 sala por sala.
+
+    La finitud se comprueba antes de convertir: `int(float("inf"))` lanza
+    OverflowError (no es ValueError, escaparía al except amplio del join) y
+    `int(float("nan"))` lanza ValueError. Ambos se degradan a 0.
     """
     try:
-        return int(float(value or 0))
+        number = float(value or 0)
     except (TypeError, ValueError):
-        logger.warning("[ship/info] capacity no numérica en el catálogo: %r", value)
+        logger.warning("[ship/info] capacity no convertible a número: %r", value)
         return 0
+    if not math.isfinite(number):
+        logger.warning("[ship/info] capacity no finita: %r", value)
+        return 0
+    return int(number)
 
 
 @app.post("/ship/info")

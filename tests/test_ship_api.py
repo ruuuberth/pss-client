@@ -220,3 +220,73 @@ def test_capacity_no_numerico_no_invalida_el_join_del_catalogo(monkeypatch):
     assert enriched["max_hp"] == 7
     assert enriched["base_max_hp"] == 6.3
     assert enriched["hp_gym_bonus"] == 20
+
+
+def test_capacity_no_finito_no_invalida_el_join_del_catalogo(monkeypatch):
+    """Una capacity infinita o NaN no degrada el resto del enriquecimiento.
+
+    `int(float("inf"))` lanza OverflowError y `int(float("nan"))` lanza
+    ValueError; si escapan al try del join, todo el enriquecimiento cae a
+    cero — el mismo síntoma que el fix de M2 arreglaba para "N/A".
+    """
+    rooms = [
+        SimpleNamespace(
+            room_id=room_id,
+            room_design_id=room_id,
+            room_status="Activate",
+            assigned_power=0,
+            system_power=0,
+            current_capacity=0,
+            characters=[],
+        )
+        for room_id in (1, 2, 3, 4)
+    ]
+    catalog = {
+        "character_stats": {
+            10: {
+                "hp": "6",
+                "final_hp": "6.4",
+                "max_level": "40",
+                "progression": "Linear",
+            }
+        },
+        "room_designs": {
+            1: "Capacitor", 2: "Overcharger", 3: "Bobina", 4: "Generador",
+        },
+        "room_types": {1: "Shield", 2: "Shield", 3: "Shield", 4: "Shield"},
+        "room_stats": {
+            # salas 1-3: valores no finitos; sala 4: válida
+            1: {"type": "Shield", "capacity": "1e999"},
+            2: {"type": "Shield", "capacity": "inf"},
+            3: {"type": "Shield", "capacity": "nan"},
+            4: {"type": "Shield", "capacity": "3"},
+        },
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_character(_character(20), rooms), catalog
+    )
+
+    # sólo cuenta la sala sana
+    assert result["shield_info"]["max_shield"] == 300
+    # los nombres de salas no se pierden
+    assert result["rooms"][0]["name"] == "Capacitor"
+    assert result["rooms"][0]["room_type"] == "Shield"
+    # el HP con gym tampoco se degrada
+    enriched = result["characters"][0]
+    assert enriched["max_hp"] == 7
+    assert enriched["base_max_hp"] == 6.3
+    assert enriched["hp_gym_bonus"] == 20
+
+
+def test_capacity_as_int_degrada_los_valores_no_utiles():
+    """El helper degrada a 0 lo no convertible o no finito, y no lanza."""
+    assert api_module._capacity_as_int("1e999") == 0
+    assert api_module._capacity_as_int("inf") == 0
+    assert api_module._capacity_as_int("nan") == 0
+    assert api_module._capacity_as_int("N/A") == 0
+    assert api_module._capacity_as_int("") == 0
+    assert api_module._capacity_as_int(None) == 0
+    # los valores válidos se conservan
+    assert api_module._capacity_as_int("3") == 3
+    assert api_module._capacity_as_int("2.5") == 2
