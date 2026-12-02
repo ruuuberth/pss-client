@@ -132,9 +132,14 @@ def _save_token(email: str, device_key: str, refresh_token: str,
 def _session_token_for(email: str, user_id: int) -> str:
     """session_token ESTABLE por cuenta (no rota con las renovaciones).
 
-    Antes derivaba del access_token (rota cada ~1h), así que cualquier
-    reinicio del server tras una renovación dejaba el session_token del
-    navegador huérfano → 401. Derivarlo del email+user_id lo hace estable
+    Antes derivaba del access_token (`access_token[:16]`) y no rotaba al
+    renovarse: `_refresh_session_token` actualizaba el token interno sin
+    reindexar `active_sessions`, así que la clave seguía siendo la del
+    login. El huérfano llegaba al renovar Y reiniciar el server: el
+    accessToken caduca a ~52 min y se renueva a los 45 (commit `f4ce0fd`),
+    y `_restore_sessions` reconstruía la clave con el token nuevo
+    persistido en `tokens.json`, dejando el session_token del navegador
+    huérfano → 401 (issue #5). Derivarlo del email+user_id lo hace estable
     para siempre.
     """
     return f"sess_{user_id}_{uuid5(NAMESPACE_URL, f'pss-client:session:{email.strip().lower()}')}"
