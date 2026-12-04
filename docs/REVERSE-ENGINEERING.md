@@ -59,8 +59,8 @@ Errores de login observados:
 
 - **accessToken: caduca a ~52 min** (medido 2026-10-04, issue #3: 51 heartbeats OK consecutivos y de golpe `Failed to authorize access token.` en TODOS los endpoints). El gateway lo renueva **proactivamente a los 45 min** de emisión real (el `saved_at` de `tokens.json`, no la hora de arranque del loop — tras un reinicio el token restaurado ya puede ser viejo) y **reactivamente** si una petición lo encuentra muerto (commit `f4ce0fd`).
 - **refreshToken: larga duración**, canjeable por accesTokens nuevos con el mismo `DeviceLogin17` del paso 3. Su vida exacta (¿días? ¿semanas?) está pendiente de observación (issue #9).
-- **`~/.pss-client/tokens.json`**: `{email: {device_key, refresh_token, user_id, saved_at, access_token}}` — restaura sesiones al arrancar el server sin re-login.
-- **session_token del navegador: estable por cuenta** — `sess_{user_id}_{uuid5(NAMESPACE_URL, "pss-client:session:{email}")}`. Antes derivaba del accessToken (`access_token[:16]`) y como este rota cada ~1h, un reinicio del server tras una renovación dejaba la sesión del navegador huérfana → 401 → re-login (issue #5, commit `d9aebeb`).
+- **`~/.pss-client/tokens.json`**: `{email: {device_key, refresh_token, user_id, saved_at, access_token, session_token}}` — restaura sesiones al arrancar el server sin re-login (solo si hay `access_token` **y** `session_token`).
+- **session_token del navegador: aleatorio y persistido** — `sess_{user_id}_{secrets.token_urlsafe(32)}`, guardado en `tokens.json`. Es estable entre renovaciones, reinicios y re-logins, pero no derivable de email + `user_id`. Los formatos anteriores (`access_token[:16]` y `uuid5(email)`) quedaron invalidados: el segundo era forjable por cualquiera que conociera la cuenta (issue #5, PR #17).
 - Bordes abiertos (issue #9): refresh revocado por login en otro dispositivo, restore ciego de tokens viejos, falta de circuit-breaker tras fallos repetidos de renovación.
 
 ## 5. Heartbeat — mantener la cuenta Online
@@ -187,7 +187,7 @@ Artefactos del dump (local del autor): `~/Work/il2cpp_output/` con `dump.cs`, `s
 | Caducidad del accessToken (~52 min) + renovación | #3 (cerrado), commits `d9901c6`, `f4ce0fd` |
 | `ImmunityDate` = inmunidad PvP en el dashboard | #4, commit `d9901c6` |
 | EXTENDER/comprar inmunidad: `ItemService/ActivateItem3` (items 90/98/99, SubType Immunity) + `ShopService/PurchaseCatalog2` (checksum md5 verificado 44 capturas) | #4 task 4, sección 7bis |
-| `session_token` estable (uuid5 del email) | #5, commit `d9aebeb` |
+| `session_token` aleatorio persistido (no derivable) | #5, PR #17 |
 | `get_MaxShield` = Σ Capacity×100 y `UpdateStatusPanel` | #8 (comentario de hallazgo; backend/UI aplicados, E2E de UI pendiente) |
 | `HpImprovement` aplicado al `max_hp` (issue #7, pendiente E2E) | #7 |
 | Robustez de sesiones (circuit-breaker, vida del refresh) | #9 (abierto) |

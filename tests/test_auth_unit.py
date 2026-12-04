@@ -8,6 +8,7 @@ accessToken — con el transporte HTTP (PssHttpClient) sustituido por un fake.
 import asyncio
 import hashlib
 import json
+import stat
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -102,13 +103,24 @@ def test_to_pss_timestamp_formato():
     assert _to_pss_timestamp(FIXED_DT) == FIXED_TS
 
 
-def test_session_token_estable_y_derivado_de_cuenta():
-    expected = f"sess_42_{uuid5(NAMESPACE_URL, 'pss-client:session:mail@example.com')}"
-    assert _session_token_for("Mail@Example.com", 42) == expected
+def test_session_token_aleatorio_persistido_y_estable(fake_tokens_file):
+    token = _session_token_for("Mail@Example.com", 42)
+    assert token.startswith("sess_42_")
     # Normalización: mayúsculas/espacios del email no cambian el token.
-    assert _session_token_for("  mail@example.com ", 42) == expected
-    # user_id distinto → token distinto.
-    assert _session_token_for("mail@example.com", 43) != expected
+    assert _session_token_for("  mail@example.com ", 42) == token
+    # El token queda persistido y es estable entre procesos (reinicios).
+    saved = json.loads(fake_tokens_file.read_text())
+    assert saved["mail@example.com"]["session_token"] == token
+    # No es derivable de email+user_id: el formato viejo uuid5 ya no vale.
+    derivable = f"sess_42_{uuid5(NAMESPACE_URL, 'pss-client:session:mail@example.com')}"
+    assert token != derivable
+    # Otra cuenta → otro token.
+    assert _session_token_for("otra@example.com", 43) != token
+
+
+def test_tokens_file_permisos_restrictivos(fake_tokens_file):
+    _session_token_for("mail@example.com", 42)
+    assert stat.S_IMODE(fake_tokens_file.stat().st_mode) == 0o600
 
 
 def test_web_device_info_emula_cliente_web():

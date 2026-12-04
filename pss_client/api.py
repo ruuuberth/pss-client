@@ -86,17 +86,19 @@ def _immunity_info(immunity_date: Optional[str]) -> dict:
 def _restore_sessions() -> int:
     """Restaura las sesiones persistidas en ~/.pss-client/tokens.json.
 
-    Al arrancar, las cuentas con accessToken guardado vuelven a estar
-    disponibles sin re-login (el navegador conserva su session_token).
+    Al arrancar, las cuentas con accessToken y session_token guardados
+    vuelven a estar disponibles sin re-login (el navegador conserva su
+    session_token). Los tokens.json antiguos, sin session_token aleatorio,
+    no se restauran: el token derivado del email ya no es válido y el
+    usuario debe re-loguear una vez.
     """
     from pss_client.auth import _load_tokens
     restored = 0
     for email, t in _load_tokens().items():
         at = t.get("access_token") or ""
         uid = int(t.get("user_id") or 0)
-        if at and uid:
-            from pss_client.auth import _session_token_for
-            session_token = _session_token_for(email, uid)
+        session_token = t.get("session_token") or ""
+        if at and uid and session_token:
             active_sessions[session_token] = UserLogin(
                 access_token=at, user_id=uid,
                 previous_last_login_date=None, raw={})
@@ -309,23 +311,40 @@ def _extract_user_info(login: UserLogin) -> dict:
 
 # --- Sesión ----------------------------------------------------------------- #
 
+def _session_expired_error() -> HTTPException:
+    """401 estructurado que el frontend detecta por `detail.reason`."""
+    return HTTPException(status_code=401, detail={
+        "reason": "session_expired",
+        "message": "Sesión expirada, inicia sesión de nuevo",
+    })
+
+
 def _require_session(session_token: str) -> UserLogin:
     login = active_sessions.get(session_token)
     if not login:
-        # 401 estructurado: el frontend detecta reason=session_expired y
-        # muestra el aviso en el login en vez de limpiar en silencio.
-        raise HTTPException(status_code=401, detail={
-            "reason": "session_expired",
-            "message": "Sesión expirada, inicia sesión de nuevo",
-        })
+        # El frontend muestra el aviso en el login en vez de limpiar en silencio.
+        raise _session_expired_error()
     return login
 
 
 @app.post("/auth/logout")
 async def logout(req: SessionRequest):
-    """Cierra la sesión local (borra el token del dict en memoria)."""
-    if req.session_token in active_sessions:
-        del active_sessions[req.session_token]
+    """Cierra la sesión local e invalida el token persistido (logout durable).
+
+    Además de borrar la sesión en memoria y detener su heartbeat, elimina el
+    session_token/accessToken de tokens.json: un reinicio posterior no puede
+    restaurar la sesión capturada. El refreshToken se conserva para que el
+    próximo login entre directo (paso 0).
+    """
+    login = active_sessions.pop(req.session_token, None)
+    task = _heartbeat_tasks.pop(req.session_token, None)
+    if task is not None:
+        task.cancel()
+    if login is not None:
+        from pss_client.auth import _email_for_user, _invalidate_session
+        email = _email_for_user(login.user_id)
+        if email:
+            _invalidate_session(email)
         logger.info("[logout] sesión cerrada %s", req.session_token[:20])
     return {"success": True}
 
@@ -361,7 +380,9 @@ async def user_me(req: SessionRequest):
             if "authorize access token" not in str(exc).lower():
                 raise
             if not await _refresh_session_token(req.session_token):
-                raise
+                # Refresh rechazado (revocado/expirado): la sesión ya no está
+                # autenticada. No devolver datos cacheados como si lo estuviera.
+                raise _session_expired_error()
             resp = await http.request(
                 "UserService/GetCurrentUser",
                 method="GET",
@@ -388,8 +409,10 @@ async def user_me(req: SessionRequest):
             },
         }
     except PssApiError as e:
-        logger.warning("[user/me] error: %r", str(e))
-        return {"success": True, "user": _extract_user_info(login)}
+        # Fallo transitorio de la API (no revocación): el perfil cacheado del
+        # login sigue siendo útil, pero se marca stale para no fingir frescura.
+        logger.warning("[user/me] error transitorio: %r", str(e))
+        return {"success": True, "stale": True, "user": _extract_user_info(login)}
     finally:
         await http.close()
 
