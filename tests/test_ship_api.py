@@ -3,6 +3,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 import pss_client.api as api_module
 from pss_client.auth import UserLogin
 
@@ -137,3 +139,103 @@ def test_max_shield_suma_capacity_de_las_salas_shield(monkeypatch):
     assert result["shield_info"]["max_shield"] == 500
     assert result["ship"]["max_shield"] == 500
     assert [room["room_id"] for room in result["shield_info"]["rooms"]] == [1, 2]
+
+
+def test_max_hp_sin_gym_no_trunca_el_base(monkeypatch):
+    """Sin HpImprovement el max HP conserva el base con 1 decimal (6.3, no 6).
+
+    El PR #21 aplicaba round(base) antes del bonus, así que los personajes
+    sin entrenamiento perdían el decimal en la UI de Tripulación.
+    """
+    catalog = {
+        "character_stats": {
+            10: {
+                "hp": "6",
+                "final_hp": "6.4",
+                "max_level": "40",
+                "progression": "Linear",
+            }
+        },
+        "room_designs": {},
+        "room_types": {},
+        "room_stats": {},
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_character(_character(0)), catalog
+    )
+
+    enriched = result["characters"][0]
+    assert enriched["max_hp"] == 6.3
+    # sin gym el desglose no aplica: el base ya es el max_hp
+    assert enriched["base_max_hp"] is None
+    assert enriched["hp_gym_bonus"] is None
+
+
+@pytest.mark.parametrize("bad_value", ["N/A", "1e999", "inf", "nan", ""])
+def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
+    monkeypatch, bad_value
+):
+    """Una capacity no usable no degrada el resto del enriquecimiento.
+
+    int(float("N/A")) lanza ValueError e int(float("1e999")) lanza
+    OverflowError; si escapan al try del join, escudo y nombres de salas
+    caen a cero.
+    """
+    rooms = [
+        SimpleNamespace(
+            room_id=room_id,
+            room_design_id=room_id,
+            room_status="Activate",
+            assigned_power=0,
+            system_power=0,
+            current_capacity=0,
+            characters=[],
+        )
+        for room_id in (1, 2)
+    ]
+    catalog = {
+        "character_stats": {
+            10: {
+                "hp": "6",
+                "final_hp": "6.4",
+                "max_level": "40",
+                "progression": "Linear",
+            }
+        },
+        "room_designs": {1: "Capacitor", 2: "Overcharger"},
+        "room_types": {1: "Shield", 2: "Shield"},
+        "room_stats": {
+            # sala 1: capacity basura; sala 2: válida
+            1: {"type": "Shield", "capacity": bad_value},
+            2: {"type": "Shield", "capacity": "3"},
+        },
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_character(_character(20), rooms), catalog
+    )
+
+    # el escudo máximo sigue calculándose con la sala sana
+    assert result["shield_info"]["max_shield"] == 300
+    # los nombres de salas no se pierden
+    assert result["rooms"][0]["name"] == "Capacitor"
+    assert result["rooms"][0]["room_type"] == "Shield"
+    # el HP con gym tampoco se degrada
+    enriched = result["characters"][0]
+    assert enriched["max_hp"] == 7
+    assert enriched["base_max_hp"] == 6.3
+    assert enriched["hp_gym_bonus"] == 20
+
+
+def test_capacity_as_int_degrada_los_valores_no_utiles():
+    """El helper degrada a 0 lo no convertible o no finito, y no lanza."""
+    assert api_module._capacity_as_int("1e999") == 0
+    assert api_module._capacity_as_int("inf") == 0
+    assert api_module._capacity_as_int("nan") == 0
+    assert api_module._capacity_as_int("N/A") == 0
+    assert api_module._capacity_as_int("") == 0
+    assert api_module._capacity_as_int(None) == 0
+    # los valores válidos se conservan
+    assert api_module._capacity_as_int("3") == 3
+    assert api_module._capacity_as_int("2.5") == 2

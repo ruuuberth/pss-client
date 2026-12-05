@@ -5,6 +5,7 @@ Los demás métodos (device-key, steam, checksum debug) fueron eliminados a peti
 """
 
 import logging
+import math
 import sys
 
 from fastapi import FastAPI, HTTPException, Depends
@@ -419,6 +420,31 @@ async def user_me(req: SessionRequest):
 
 # --- Ship -------------------------------------------------------------------- #
 
+def _capacity_as_int(value) -> int:
+    """Lee una capacity del catálogo como entero, tolerando valores no usables.
+
+    El catálogo puede traer cadenas vacías o no numéricas en `Capacity`; un
+    fallo aquí dentro del join aborta el sumatorio y el `except Exception` del
+    llamador descarta `shield_rooms` y `rooms_info`: `max_shield` cae a 0 y las
+    salas pierden nombre/tipo/nivel. Degradando cada sala a 0 por separado, sólo
+    se pierde lo que aporta esa sala. Los datos de personaje no se ven afectados:
+    se calculan antes del sumatorio, no en él.
+
+    La finitud se comprueba antes de convertir: `int(float("inf"))` lanza
+    OverflowError (no es ValueError, escaparía al except amplio del join) y
+    `int(float("nan"))` lanza ValueError. Ambos se degradan a 0.
+    """
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        logger.warning("[ship/info] capacity no convertible a número: %r", value)
+        return 0
+    if not math.isfinite(number):
+        logger.warning("[ship/info] capacity no finita: %r", value)
+        return 0
+    return int(number)
+
+
 @app.post("/ship/info")
 async def get_ship_info(req: SessionRequest):
     """Obtiene la información de la nave del usuario autenticado."""
@@ -448,7 +474,7 @@ async def get_ship_info(req: SessionRequest):
         # XML siempre); lo computa el motor de batalla desde estas rooms.
         # (diagnóstico 2026-10-03, ver issue #1)
         shield_rooms = []
-        char_max_hp: dict[int, int] = {}
+        char_max_hp: dict[int, float] = {}
         char_base_max_hp: dict[int, float] = {}
         try:
             dhttp = PssHttpClient()
@@ -495,7 +521,7 @@ async def get_ship_info(req: SessionRequest):
             # hangar (issue #8).
             shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
             capacity_sum = sum(
-                int(float(r["capacity"] or 0)) for r in shield_rooms
+                _capacity_as_int(r["capacity"]) for r in shield_rooms
             )
             max_shield = capacity_sum * 100
             # info extendida de habitaciones: nombre, tipo y nivel del catálogo
