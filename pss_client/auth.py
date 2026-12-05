@@ -154,12 +154,15 @@ def _save_token(email: str, device_key: str, refresh_token: str,
 
 
 def _session_token_for(email: str, user_id: int) -> str:
-    """session_token ALEATORIO y persistido por cuenta.
+    """Devuelve el session_token ALEATORIO y persistido de la cuenta.
 
-    Antes derivaba del email+user_id con uuid5 sin secreto: quien conociera
-    ambos podía calcular el token de una sesión activa. Ahora se genera con
-    `secrets.token_urlsafe` y se guarda en tokens.json, así que es estable
-    entre renovaciones, reinicios y re-logins pero no derivable desde fuera.
+    Formato: `sess_{user_id}_{secrets.token_urlsafe(32)}`. Se genera una vez
+    y se guarda en `tokens.json`, así que es estable entre renovaciones del
+    accessToken, reinicios del server y re-logins, pero no se puede calcular
+    conociendo el email y el user_id.
+
+    El historial de formatos y el mecanismo del session_token huérfano
+    (issue #5) están en `docs/REVERSE-ENGINEERING.md` §4.
     """
     email = email.strip().lower()
     tokens = _load_tokens()
@@ -415,7 +418,7 @@ class PssAuth:
         )
 
     async def refresh_access_token(self, device_key: str, refresh_token: str) -> Optional[UserLogin]:
-        """Renueva el accessToken con el refreshToken (los accessToken caducan ~1h).
+        """Renueva el accessToken con el refreshToken (los accessToken caducan ~52 min).
 
         Es el mismo canje del paso 3 del login (DeviceLogin17 con RefreshToken).
         El juego real lo hace en segundo plano: cuando el accessToken expira,
