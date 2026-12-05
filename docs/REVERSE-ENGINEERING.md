@@ -59,8 +59,8 @@ Errores de login observados:
 
 - **accessToken: caduca a ~52 min** (medido 2026-10-04, issue #3: 51 heartbeats OK consecutivos y de golpe `Failed to authorize access token.` en TODOS los endpoints). El gateway lo renueva **proactivamente a los 45 min** de emisión real (el `saved_at` de `tokens.json`, no la hora de arranque del loop — tras un reinicio el token restaurado ya puede ser viejo) y **reactivamente** si una petición lo encuentra muerto (commit `f4ce0fd`).
 - **refreshToken: larga duración**, canjeable por accesTokens nuevos con el mismo `DeviceLogin17` del paso 3. Su vida exacta (¿días? ¿semanas?) está pendiente de observación (issue #9).
-- **`~/.pss-client/tokens.json`**: `{email: {device_key, refresh_token, user_id, saved_at, access_token}}` — restaura sesiones al arrancar el server sin re-login.
-- **session_token del navegador: estable por cuenta** — `sess_{user_id}_{uuid5(NAMESPACE_URL, "pss-client:session:{email}")}`. Antes derivaba del accessToken (`sess_{user_id}_{access_token[:16]}`) y no rotaba al renovarse: `_refresh_session_token` actualizaba el token interno sin reindexar `active_sessions`, así que la clave seguía siendo la del login. El huérfano llegaba al **renovar y reiniciar** el server (el accessToken caduca a ~52 min y se renueva a los 45, ver arriba): `_restore_sessions` reconstruía la clave con el accessToken **nuevo** —el persistido en `tokens.json`— y el `session_token` guardado en el navegador ya no coincidía → 401 → re-login (issue #5, commit `d9aebeb`).
+- **`~/.pss-client/tokens.json`**: `{email: {device_key, refresh_token, user_id, saved_at, access_token, session_token}}` — restaura sesiones al arrancar el server sin re-login (solo si hay `access_token` **y** `session_token`).
+- **session_token del navegador: aleatorio y persistido** — `sess_{user_id}_{secrets.token_urlsafe(32)}`, guardado en `tokens.json`. Es estable entre renovaciones, reinicios y re-logins, pero no derivable de email + `user_id`. Los formatos anteriores quedaron invalidados. Primero, `sess_{user_id}_{access_token[:16]}`: no rotaba al renovarse (`_refresh_session_token` actualizaba el token interno sin reindexar `active_sessions`, así que la clave seguía siendo la del login), y el huérfano llegaba al **renovar y reiniciar** el server — el accessToken caduca a ~52 min y se renueva a los 45 (commit `f4ce0fd`) — porque `_restore_sessions` reconstruía la clave con el accessToken **nuevo** persistido en `tokens.json`, dejando el `session_token` del navegador huérfano → 401 → re-login (issue #5, commit `d9aebeb`). Ese formato fue reemplazado por `sess_{user_id}_{uuid5(email)}` (commit `d9aebeb`), estable pero forjable por cualquiera que conociera la cuenta; la versión actual (issue #5, PR #17) usa `secrets.token_urlsafe(32)` persistido, no derivable.
 - Bordes abiertos (issue #9): refresh revocado por login en otro dispositivo, restore ciego de tokens viejos, falta de circuit-breaker tras fallos repetidos de renovación.
 
 ## 5. Heartbeat — mantener la cuenta Online
@@ -104,6 +104,14 @@ Itera las rooms; para cada una con `get_RoomType() == 6` (`public const RoomType
 - `PSCharacter.CharacterStats.HPAtLvl` (RVA 0x3871140): llama a `GetStatForLevel` y aplica `get_HP() = (HPAtLvl(level) + tempHP) × modHP` con `tempHP=modHP=1.0` fuera de batalla (constantes en 0x13677b0).
 - Fórmula implementada en `designs.max_hp_for` (RVA 0x3853E20):
   `max_hp = round(stat_for_level(level, Hp, FinalHp, MaxCharLevel, ProgressionType)) × (100 + HpImprovement) // 100`.
+  El redondeo a entero usa el `round()` de Python, **banker's rounding (ToEven)**:
+  `6.5 → 6`. Es el mismo modo de la implementación pública de `Mathf.RoundToInt`
+  de Unity (`(int)Math.Round(f)`, y `Math.Round` es ToEven por defecto — verificado
+  en [UnityCsReference, Runtime/Export/Math/Mathf.cs](https://github.com/Unity-Technologies/UnityCsReference/blob/master/Runtime/Export/Math/Mathf.cs)),
+  **no** half-away-from-zero. Queda pendiente confirmar contra el binario que el RVA
+  no use una variante propia; mientras tanto se sigue la implementación pública.
+- Sin entrenamiento (`HpImprovement == 0`) el bonus no aplica: `max_hp` conserva el base
+  con un decimal (`round(base, 1)`), que es lo que muestra el juego.
 - `ship.py` parsea los 9 `*Improvement` + `BoostLevel` + `Fatigue`; `api.py` usa el base redondeado para devolver `base_max_hp` y el porcentaje en `hp_gym_bonus`, y el frontend muestra el desglose en Tripulación.
 - Pendiente: verificación E2E contra los valores que muestra el juego para 2-3 personajes.
 
@@ -112,7 +120,7 @@ Itera las rooms; para cada una con `get_RoomType() == 6` (`public const RoomType
 - **El escudo de la nave solo existe EN BATALLA** (issues #1 y #4, verificado por tres vías): `Shield="0"` en las 26 respuestas de `GetShipByUserId` del log, también en `InspectShipViaShipId`; `get_Shield`/`HasActiveShieldDefense` son de `ShipBattleEntity` y el panel de escudo (`playerShieldPanel`) vive en `BattleSceneUIManager` (HUD de combate); pssapi mapea un único campo `Shield`. `ProduceShield`/`RegenerateShields` son código de batalla que computa el escudo en vivo desde las salas.
 - **`ImmunityDate` = inmunidad PvP**: hasta cuándo la nave no puede ser atacada — el juego la llama *"immunity shields"* ("You can use immunity shields to prevent your ship from being attacked while you are away"). Es el único valor de "protección" real fuera de batalla; viaja en el XML del Ship y debe interpretarse en **UTC**. Permanece con `active=False` tras vencer (issue #4).
 - **`Hp` del casco es el daño pendiente de reparar** (real, no un bug): no se regenera con el tiempo; se repara con el botón del juego (issue #1).
-- El Resumen muestra **`max_shield`** derivado de las salas Shield, no el `Shield=0` del XML (issue #8): `Σ Capacity × 100`.
+- El Resumen muestra **`max_shield`** derivado de las salas Shield, no el `Shield=0` del XML (issue #8): `Σ Capacity × 100`. Una `Capacity` no numérica en el catálogo se interpreta como 0 sala (no aborta el resto del enriquecimiento de `/ship/info`).
 - **El catálogo de diseños** (`DesignService`): flujo de 3 pasos — `SettingService/GetLatestVersion4` da las versiones actuales de cada catálogo; `ListAllStaticDesigns` (~13.5 MB) trae habitaciones/personajes/naves; `ListAllDynamicDesigns` trae misiones e items. Las respuestas son **base64(gzip(XML))** aunque el Content-Type diga `application/xml`, y **con versiones en 0 la API devuelve el catálogo VACÍO** — hay que pedir primero las versiones del Setting (commit `d7dc189`). Conteos verificados: 554 `CharacterDesign`, 798 `RoomDesign`, 228 `TaskDesign`, 2588 `ItemDesign` (issue #2).
 - **Lección de parseo XML** (commit `7a7fc7f`): los atributos usan capitalización exacta (`BattleCharacterHp`, no `BattleCharacterHP`); verificar contra los raw models de pssapi antes de asumir. El nombre del personaje viaja como `CharacterName` (no `Name`).
 
@@ -187,7 +195,7 @@ Artefactos del dump (local del autor): `~/Work/il2cpp_output/` con `dump.cs`, `s
 | Caducidad del accessToken (~52 min) + renovación | #3 (cerrado), commits `d9901c6`, `f4ce0fd` |
 | `ImmunityDate` = inmunidad PvP en el dashboard | #4, commit `d9901c6` |
 | EXTENDER/comprar inmunidad: `ItemService/ActivateItem3` (items 90/98/99, SubType Immunity) + `ShopService/PurchaseCatalog2` (checksum md5 verificado 44 capturas) | #4 task 4, sección 7bis |
-| `session_token` estable (uuid5 del email) | #5, commit `d9aebeb` |
+| `session_token` aleatorio persistido (no derivable) | #5, PR #17 |
 | `get_MaxShield` = Σ Capacity×100 y `UpdateStatusPanel` | #8 (comentario de hallazgo; backend/UI aplicados, E2E de UI pendiente) |
 | `HpImprovement` aplicado al `max_hp` (issue #7, pendiente E2E) | #7 |
 | Robustez de sesiones (circuit-breaker, vida del refresh) | #9 (abierto) |

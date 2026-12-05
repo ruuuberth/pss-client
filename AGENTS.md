@@ -36,6 +36,6 @@ Cliente no oficial de Pixel Starships: backend Python (`aiohttp` + XML), gateway
 
 - Arrancar el gateway restaura tokens de `~/.pss-client/tokens.json` y reactiva heartbeats cada 60 s; login/heartbeat marcan la cuenta Online. Los endpoints `collect-resources` y `collect-daily-reward` modifican la cuenta real.
 - `pss-client.log` se crea en la raíz con DEBUG y fragmentos de XML; los tokens persistidos y ese log contienen datos sensibles. El log está ignorado por git.
-- El accessToken dura unos 52 min y se renueva a los 45; el `session_token` del navegador debe permanecer estable entre renovaciones y reinicios.
+- El accessToken dura unos 52 min y se renueva a los 45; el `session_token` del navegador es aleatorio y persistido en `tokens.json`, y debe permanecer estable entre renovaciones, re-logins y reinicios sin ser derivable del email.
 - `ListAllStaticDesigns`/`ListAllDynamicDesigns` devuelven `base64(gzip(XML))`, no XML directo. Hay que obtener primero las versiones con `GetLatestVersion4`: versiones en 0 producen un catálogo vacío. El catálogo estático pesa unos 13.5 MB y se cachea por proceso.
 - `Shield=0` fuera de batalla es normal; la protección persistente es `ImmunityDate` (UTC) y el máximo se deriva de salas Shield. `Ship.Hp` representa daño pendiente de reparar.

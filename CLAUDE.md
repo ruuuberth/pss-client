@@ -42,14 +42,14 @@ api.pixelstarships.com       UserService / ShipService / DesignService / TaskSer
 
 **Module responsibilities** (each is small; keep it that way):
 - `transport.py` — HTTP + XML parsing, `PssApiError`.
-- `auth.py` — the 3-step login, checksums, token persistence, `session_token` derivation.
+- `auth.py` — the 3-step login, checksums, token persistence, random `session_token` issuance.
 - `ship.py` / `game.py` — service classes and their `from_xml` dataclasses.
 - `designs.py` — design catalog download + the disassembled game formulas (`stat_for_level`, `max_hp_for`).
 - `api.py` — sessions, restore, heartbeats, REST serialization.
 
 **Session lifecycle** (`auth.py` + `api.py`) — the part that spans files:
-- `~/.pss-client/tokens.json` maps email → `{device_key, refresh_token, user_id, saved_at, access_token}`. Startup `_restore_sessions()` re-registers any account with a persisted `access_token` and restarts its heartbeat, so the browser does not re-login after a server restart. `saved_at` is the real token emission time.
-- Browser `session_token` is **stable per account**: `sess_{user_id}_{uuid5(NAMESPACE_URL, "pss-client:session:{email}")}` (`_session_token_for`). It must survive accessToken renewals and restarts.
+- `~/.pss-client/tokens.json` maps email → `{device_key, refresh_token, user_id, saved_at, access_token, session_token}`. Startup `_restore_sessions()` re-registers any account with a persisted `access_token` **and** `session_token` and restarts its heartbeat, so the browser does not re-login after a server restart. `saved_at` is the real token emission time.
+- Browser `session_token` is a **random persisted token** (`sess_{user_id}_{secrets.token_urlsafe(32)}`, stored in `tokens.json` by `_session_token_for`). It must survive accessToken renewals, re-logins and restarts, and must not be derivable from email + `user_id`. `logout` removes it from `tokens.json` so a restart cannot revive the session.
 - accessToken expires at ~52 min and is renewed proactively at 45 min (measured from `saved_at`, not loop start) and reactively on any endpoint that fails authorization.
 - `_heartbeat_loop` sends `HeartBeat4` every 60 s per session, which keeps the account `Online` server-side.
 - Endpoint contract (all except `/` and `/health` are POST JSON with `session_token`): invalid session → structured 401 with `detail.reason == "session_expired"`; PSS errors → 400/500 with `detail`. If you change the contract, update `docs/API.md`.

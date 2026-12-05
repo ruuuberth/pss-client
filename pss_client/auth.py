@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -100,8 +101,25 @@ def _load_tokens() -> dict[str, dict]:
         return {}
 
 
+def _write_tokens(tokens: dict[str, dict]) -> None:
+    """Escribe tokens.json con permisos restrictivos (fichero 0600, dir 0700).
+
+    El fichero contiene accessToken, refreshToken y session_token de cuentas
+    reales: no debe ser legible por otros usuarios del sistema.
+    """
+    directory = os.path.dirname(TOKENS_FILE)
+    if directory:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+    fd = os.open(TOKENS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(tokens, f, indent=2)
+    os.chmod(TOKENS_FILE, 0o600)
+
+
 def _save_token(email: str, device_key: str, refresh_token: str,
-                user_id: int, access_token: str = "") -> None:
+                user_id: int, access_token: str = "",
+                session_token: Optional[str] = None) -> None:
     """Persiste el refreshToken de una cuenta (supervive reinicios del server).
 
     El refreshToken es el equivalente a la sesión del dispositivo en el
@@ -111,9 +129,12 @@ def _save_token(email: str, device_key: str, refresh_token: str,
 
     El accessToken se guarda además para que la API REST pueda RESTAURAR la
     sesión al arrancar (el navegador no necesita re-loguear tras un reinicio).
+    El session_token se conserva entre renovaciones y re-logins de la misma
+    cuenta.
     """
     email = email.strip().lower()
     tokens = _load_tokens()
+    previous = tokens.get(email) or {}
     entry = {
         "device_key": device_key,
         "refresh_token": refresh_token,
@@ -122,27 +143,64 @@ def _save_token(email: str, device_key: str, refresh_token: str,
     }
     if access_token:
         entry["access_token"] = access_token
+    if session_token:
+        entry["session_token"] = session_token
+    elif (previous.get("session_token")
+          and int(previous.get("user_id") or 0) == user_id):
+        entry["session_token"] = previous["session_token"]
     tokens[email] = entry
-    os.makedirs(os.path.dirname(TOKENS_FILE), exist_ok=True)
-    with open(TOKENS_FILE, "w") as f:
-        json.dump(tokens, f, indent=2)
+    _write_tokens(tokens)
     _log.info("[tokens] refreshToken persistido para %s", email)
 
 
 def _session_token_for(email: str, user_id: int) -> str:
-    """session_token ESTABLE por cuenta (no rota con las renovaciones).
+    """session_token ALEATORIO y persistido por cuenta.
 
-    Antes derivaba del access_token (`access_token[:16]`) y no rotaba al
-    renovarse: `_refresh_session_token` actualizaba el token interno sin
-    reindexar `active_sessions`, así que la clave seguía siendo la del
-    login. El huérfano llegaba al renovar Y reiniciar el server: el
-    accessToken caduca a ~52 min y se renueva a los 45 (commit `f4ce0fd`),
-    y `_restore_sessions` reconstruía la clave con el token nuevo
-    persistido en `tokens.json`, dejando el session_token del navegador
-    huérfano → 401 (issue #5). Derivarlo del email+user_id lo hace estable
-    para siempre.
+    Historia del formato:
+    1. `sess_{user_id}_{access_token[:16]}` — no rotaba al renovarse
+       (`_refresh_session_token` actualizaba el token interno sin reindexar
+       `active_sessions`, así que la clave seguía siendo la del login). El
+       huérfano llegaba al **renovar y reiniciar** el server: el accessToken
+       caduca a ~52 min y se renueva a los 45 (commit `f4ce0fd`), y
+       `_restore_sessions` reconstruía la clave con el token nuevo persistido
+       en `tokens.json`, dejando el session_token del navegador huérfano →
+       401 (issue #5).
+    2. `sess_{user_id}_{uuid5(NAMESPACE_URL, ...{email})}` (commit `d9aebeb`)
+       — estable, pero derivable por cualquiera que conociera el email,
+       así que era forjable (issue #5, PR #17).
+    3. Actual (issue #5, PR #17): `sess_{user_id}_{secrets.token_urlsafe(32)}`,
+       generado aquí y persistido en `tokens.json`; estable entre renovaciones,
+       reinicios y re-logins, pero no derivable desde fuera.
     """
-    return f"sess_{user_id}_{uuid5(NAMESPACE_URL, f'pss-client:session:{email.strip().lower()}')}"
+    email = email.strip().lower()
+    tokens = _load_tokens()
+    entry = tokens.get(email) or {}
+    token = entry.get("session_token") or ""
+    if token and int(entry.get("user_id") or 0) == user_id:
+        return token
+    token = f"sess_{user_id}_{secrets.token_urlsafe(32)}"
+    entry["user_id"] = user_id
+    entry["session_token"] = token
+    tokens[email] = entry
+    _write_tokens(tokens)
+    return token
+
+
+def _invalidate_session(email: str) -> None:
+    """Invalida el session_token persistido (logout durable).
+
+    Sin session_token ni accessToken persistidos, `_restore_sessions()` no
+    puede revivir la sesión tras un reinicio. El refreshToken se conserva
+    para que el próximo login entre directo (paso 0).
+    """
+    email = email.strip().lower()
+    tokens = _load_tokens()
+    entry = tokens.get(email)
+    if not entry:
+        return
+    entry.pop("session_token", None)
+    entry.pop("access_token", None)
+    _write_tokens(tokens)
 
 
 def _email_for_user(user_id: int) -> Optional[str]:

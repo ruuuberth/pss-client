@@ -5,7 +5,7 @@ Gateway FastAPI servido en `http://localhost:8000` (`uv run python -m pss_client
 Convenciones:
 
 - Todos los endpoints (salvo `/` y `/health`) son **POST con body JSON** y se autentican con `session_token` (obtenido en `/auth/login`, guardado por el frontend en `localStorage`).
-- `session_token` es **estable por cuenta** (`uuid5` del email): no rota con las renovaciones del accessToken ni con reinicios del server (issue #5).
+- `session_token` es un **token aleatorio persistido** (`sess_{user_id}_{token_urlsafe}`): no deriva del email ni del accessToken, no rota con las renovaciones y sobrevive reinicios y re-logins (issue #5).
 - Sesión inválida → **401** con body `{"detail": {"reason": "session_expired", "message": "Sesión expirada, inicia sesión de nuevo"}}`.
 - Errores de la API de PSS → **400/500** con `detail` descriptivo.
 
@@ -34,7 +34,7 @@ Response 200:
 ```json
 {
   "success": true,
-  "session_token": "sess_11586440_1f0e3d99-…",
+  "session_token": "sess_11586440_V1StGXR8_Z5jdHi6B-myT…",
   "user_id": 11586440,
   "access_token": "62c59a76-…",
   "user": {
@@ -55,7 +55,7 @@ Errores **401**:
 
 ### `POST /auth/logout`
 
-Cierra la sesión local (borra el token del dict en memoria y detiene su heartbeat). El refreshToken persistido NO se borra: el próximo `/auth/login` (o un reinicio del server) reentra directo con el paso 0.
+Cierra la sesión local: borra el token del dict en memoria, detiene su heartbeat e invalida el `session_token`/`accessToken` persistidos en `tokens.json`. Un reinicio posterior **no** restaura la sesión cerrada. El refreshToken persistido NO se borra: el próximo `/auth/login` reentra directo con el paso 0.
 
 ```json
 { "session_token": "sess_…" }
@@ -77,7 +77,7 @@ Response: `{"success": true, "renewed": true}` — `renewed=false` si la sesión
 
 ### `POST /user/me`
 
-Datos de la cuenta autenticada (`UserService/GetCurrentUser`). Renueva el accessToken si lo encuentra caducado (issue #5).
+Datos de la cuenta autenticada (`UserService/GetCurrentUser`). Renueva el accessToken si lo encuentra caducado (issue #5). Si el accessToken y el refreshToken son rechazados (sesión revocada/expirada) responde **401** con `reason: session_expired`; si el fallo es transitorio devuelve el perfil cacheado con `"stale": true`.
 
 ```json
 { "session_token": "sess_…" }
@@ -117,8 +117,8 @@ Campos derivados y qué significan:
 - `immunity` — inmunidad PvP derivada de `ImmunityDate` (UTC): `{active: bool, until: "2026-10-04T19:06:36", raw: …}` (issue #4).
 - `shield_info.max_shield` / `ship.max_shield` — escudo máximo de hangar: `Σ capacity × 100` de las salas Shield (issue #8).
 - `shield_info.rooms` — las salas que aportan ese máximo, con su `capacity` del catálogo.
-- `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7).
-- `characters[].base_max_hp` / `hp_gym_bonus` — base interpolado antes del bonus y porcentaje de gym, presentes cuando hay mejora.
+- `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7). **Sin entrenamiento** conserva el base con un decimal (`6.3`, no `6`).
+- `characters[].base_max_hp` / `hp_gym_bonus` — base interpolado antes del bonus y porcentaje de gym, presentes cuando hay mejora (`null` sin gym).
 - `rooms[].name/type/level/category` — resueltos del catálogo (p. ej. `"Med Bay Lv6"`, `"Reactor"`, `"Computer"`).
 
 Response (recortado):
