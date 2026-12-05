@@ -154,23 +154,15 @@ def _save_token(email: str, device_key: str, refresh_token: str,
 
 
 def _session_token_for(email: str, user_id: int) -> str:
-    """session_token ALEATORIO y persistido por cuenta.
+    """Devuelve el session_token ALEATORIO y persistido de la cuenta.
 
-    Historia del formato:
-    1. `sess_{user_id}_{access_token[:16]}` — no rotaba al renovarse
-       (`_refresh_session_token` actualizaba el token interno sin reindexar
-       `active_sessions`, así que la clave seguía siendo la del login). El
-       huérfano llegaba al **renovar y reiniciar** el server: el accessToken
-       caduca a ~52 min y se renueva a los 45 (commit `f4ce0fd`), y
-       `_restore_sessions` reconstruía la clave con el token nuevo persistido
-       en `tokens.json`, dejando el session_token del navegador huérfano →
-       401 (issue #5).
-    2. `sess_{user_id}_{uuid5(NAMESPACE_URL, ...{email})}` (commit `d9aebeb`)
-       — estable, pero derivable por cualquiera que conociera el email,
-       así que era forjable (issue #5, PR #17).
-    3. Actual (issue #5, PR #17): `sess_{user_id}_{secrets.token_urlsafe(32)}`,
-       generado aquí y persistido en `tokens.json`; estable entre renovaciones,
-       reinicios y re-logins, pero no derivable desde fuera.
+    Formato: `sess_{user_id}_{secrets.token_urlsafe(32)}`. Se genera una vez
+    y se guarda en `tokens.json`, así que es estable entre renovaciones del
+    accessToken, reinicios del server y re-logins, pero no se puede calcular
+    conociendo el email y el user_id.
+
+    El historial de formatos y el mecanismo del session_token huérfano
+    (issue #5) están en `docs/REVERSE-ENGINEERING.md` §4.
     """
     email = email.strip().lower()
     tokens = _load_tokens()
@@ -426,7 +418,7 @@ class PssAuth:
         )
 
     async def refresh_access_token(self, device_key: str, refresh_token: str) -> Optional[UserLogin]:
-        """Renueva el accessToken con el refreshToken (los accessToken caducan ~1h).
+        """Renueva el accessToken con el refreshToken (los accessToken caducan ~52 min).
 
         Es el mismo canje del paso 3 del login (DeviceLogin17 con RefreshToken).
         El juego real lo hace en segundo plano: cuando el accessToken expira,

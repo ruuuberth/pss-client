@@ -122,7 +122,7 @@ async def _on_startup() -> None:
 async def _refresh_session_token(session_token: str) -> bool:
     """Renueva el accessToken caducado de una sesión con su refreshToken.
 
-    Los accessToken de PSS duran ~1h (verificado 2026-10-04: la sesión
+    Los accessToken de PSS duran ~52 min (verificado 2026-10-04: la sesión
     funcionó 51 min y luego "Failed to authorize access token."). El juego
     pide uno nuevo con el RefreshToken persistido — mismo canje del paso 3.
     El session_token del navegador NO cambia (se actualiza el token interno).
@@ -226,7 +226,7 @@ async def _heartbeat_loop(session_token: str, interval: int = 60):
                 game = PssGameService(http)
                 await game.send_heartbeat(login.access_token)
             except Exception as exc:
-                # token caducado (~1h) → renovar con el refresh y reintentar
+                # token caducado (~52 min) → renovar con el refresh y reintentar
                 logger.warning("[heartbeat] fallo para user %s: %r — renovando token",
                                login.user_id, exc)
                 if await _refresh_session_token(session_token):
@@ -377,7 +377,7 @@ async def user_me(req: SessionRequest):
                 accessToken=login.access_token,
             )
         except PssApiError as exc:
-            # accessToken caducado (~1h) → renovar y reintentar
+            # accessToken caducado (~52 min) → renovar y reintentar
             if "authorize access token" not in str(exc).lower():
                 raise
             if not await _refresh_session_token(req.session_token):
@@ -458,7 +458,7 @@ async def get_ship_info(req: SessionRequest):
                 user_id=login.user_id,
             )
         except PssApiError as exc:
-            # el accessToken caducó (~1h) → renovar con el refresh y reintentar
+            # el accessToken caducó (~52 min) → renovar con el refresh y reintentar
             if "authorize access token" not in str(exc).lower():
                 raise
             if not await _refresh_session_token(req.session_token):
