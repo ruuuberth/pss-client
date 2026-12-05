@@ -401,8 +401,11 @@ def _capacity_as_int(value) -> int:
     """Lee una capacity del catálogo como entero, tolerando valores no usables.
 
     El catálogo puede traer cadenas vacías o no numéricas en `Capacity`; un
-    error aquí dentro del join dejaría todo el enriquecimiento a cero, así que
-    se degrada a 0 sala por sala.
+    fallo aquí dentro del join aborta el sumatorio y el `except Exception` del
+    llamador descarta `shield_rooms` y `rooms_info`: `max_shield` cae a 0 y las
+    salas pierden nombre/tipo/nivel. Degradando cada sala a 0 por separado, sólo
+    se pierde lo que aporta esa sala. Los datos de personaje no se ven afectados:
+    se calculan antes del sumatorio, no en él.
 
     La finitud se comprueba antes de convertir: `int(float("inf"))` lanza
     OverflowError (no es ValueError, escaparía al except amplio del join) y
