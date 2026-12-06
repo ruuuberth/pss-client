@@ -94,32 +94,49 @@ const FNS =
   `\nfunction immunityRow() {${fnBody("immunityRow")}\n}` +
   `\nfunction tickImmunity() {${fnBody("tickImmunity")}\n}`;
 
+const EXPECTED_FUNCTIONS = [
+  "parseUtc",
+  "formatUtc",
+  "formatCountdown",
+  "immunityCellBody",
+  "immunityRow",
+  "tickImmunity",
+];
+const missingFunctions = EXPECTED_FUNCTIONS.filter((name) => !FNS.includes(`function ${name}(`));
+if (missingFunctions.length) {
+  throw new Error(`FNS incompleto: faltan ${missingFunctions.join(", ")}`);
+}
+try {
+  new vm.Script(FNS);
+} catch (err) {
+  throw new Error(`FNS no es JavaScript válido: ${err.message}`);
+}
+
+function immunityJson(im) {
+  if (im === null) return "null";
+  if (typeof im !== "object" || Array.isArray(im)) {
+    throw new Error("immunity debe ser un objeto o null");
+  }
+  const unexpected = Object.keys(im).filter((k) => k !== "active" && k !== "until");
+  if (unexpected.length) {
+    throw new Error(`Claves inesperadas en immunity: ${unexpected.join(", ")}`);
+  }
+  if (typeof im.active !== "boolean") {
+    throw new Error("immunity.active debe ser boolean");
+  }
+  if (im.until !== null && typeof im.until !== "string") {
+    throw new Error("immunity.until debe ser string o null");
+  }
+  return JSON.stringify({ active: im.active, until: im.until });
+}
+
 // --- entorno mínimo ---
 // cellExpr: función (selector) -> celda del contador para tickImmunity().
 //   null → sin document (immunityRow solo compone el string de row())
 //   () => null → DOM sin la celda (tick no-op)
-function sandbox(rawImJson, cellExpr) {
-  const parsed = JSON.parse(rawImJson);
-  let normalized = null;
-  if (parsed !== null) {
-    if (typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("immunity debe ser un objeto JSON o null");
-    }
-    const unexpected = Object.keys(parsed).filter((k) => k !== "active" && k !== "until");
-    if (unexpected.length) {
-      throw new Error(`Claves inesperadas en immunity: ${unexpected.join(", ")}`);
-    }
-    if (typeof parsed.active !== "boolean") {
-      throw new Error("immunity.active debe ser boolean");
-    }
-    if (parsed.until !== null && typeof parsed.until !== "string") {
-      throw new Error("immunity.until debe ser string o null");
-    }
-    normalized = { active: parsed.active, until: parsed.until };
-  }
-  const imJson = JSON.stringify(normalized);
+function sandbox(cellExpr) {
   return `
-  const shipData = { immunity: ${imJson} };
+  const shipData = { immunity: JSON.parse(__IMMUNITY_JSON__) };
   const IMMUNITY_LABEL = "Protección (inmunidad PvP)";
   const row = (k, v, cell) => "<tr><td class='sub2'>" + k + "</td><td class='strong'" +
     (cell ? ' data-cell="' + cell + '"' : "") + ">" + (v ?? "—") + "</td></tr>";
@@ -137,7 +154,7 @@ function sandbox(rawImJson, cellExpr) {
 const CELL = `__cell`;
 const ROWS_PRESENT = `sel => sel === '#ovShip td[data-cell="immunity"]' ? ${CELL} : null`;
 
-function runWithFrozenClock(iso, code) {
+function runWithFrozenClock(iso, code, globals = {}) {
   // Reloj congelado al ms exacto del ISO destino (UTC). immunityCellBody y
   // tickImmunity solo comparan contra Date.now(); parseUtc usa Date.UTC
   // (estático), así que congelar Date.now basta.
@@ -146,7 +163,8 @@ function runWithFrozenClock(iso, code) {
   }
   const epoch = Date.parse(iso + "Z");
   if (Number.isNaN(epoch)) throw new Error("ISO inválido: " + iso);
-  const context = vm.createContext(Object.create(null), {
+  const sandboxGlobals = Object.assign(Object.create(null), { __IMMUNITY_JSON__: "null" }, globals);
+  const context = vm.createContext(sandboxGlobals, {
     codeGeneration: { strings: false, wasm: false },
   });
   vm.runInContext(`Date.now = () => ${epoch};`, context);
@@ -164,12 +182,15 @@ const untilOf = (offsetSec, iso) =>
   new Date(Date.parse(iso + "Z") + offsetSec * 1000).toISOString().slice(0, 19);
 
 const renderRow = (im, now) =>
-  runWithFrozenClock(now, sandbox(JSON.stringify(im), null) + FNS + "\nreturn immunityRow()");
+  runWithFrozenClock(now, sandbox(null) + FNS + "\nreturn immunityRow()", {
+    __IMMUNITY_JSON__: immunityJson(im),
+  });
 
 const tickCell = (im, now) =>
   runWithFrozenClock(
     now,
-    sandbox(JSON.stringify(im), ROWS_PRESENT) + FNS + "\ntickImmunity(); return __cell.innerHTML"
+    sandbox(ROWS_PRESENT) + FNS + "\ntickImmunity(); return __cell.innerHTML",
+    { __IMMUNITY_JSON__: immunityJson(im) }
   );
 
 // ============================================================
@@ -285,16 +306,15 @@ const tickCell = (im, now) =>
   {
     const out = runWithFrozenClock(
       NOW,
-      sandbox(JSON.stringify({ active: true, until: untilOf(60, NOW) }), "() => null") +
-        FNS +
-        "\ntickImmunity(); return 'no-op ok'"
+      sandbox("() => null") + FNS + "\ntickImmunity(); return 'no-op ok'",
+      { __IMMUNITY_JSON__: immunityJson({ active: true, until: untilOf(60, NOW) }) }
     );
     check("C: tick con celda ausente en DOM → no-op sin excepción", out === "no-op ok");
   }
   // Sin datos → detiene timers limpio
   {
     const code =
-      sandbox("null", null) + FNS +
+      sandbox(null) + FNS +
       "\ntickImmunity(); return stopped === 1 ? 'detenido' : 'NO detenido'";
     const out = runWithFrozenClock(NOW, code);
     check("C: tick sin datos → stopImmunityClock() llamado", out === "detenido");
@@ -307,7 +327,7 @@ const tickCell = (im, now) =>
 {
   const NOW = "2026-10-12T12:00:00";
   const code =
-    sandbox("null", null) + FNS +
+    sandbox(null) + FNS +
     "\nreturn JSON.stringify([" +
     "parseUtc('2026-10-12T02:48:43')?.getTime() ?? null, " +
     "parseUtc(null), parseUtc(''), parseUtc('garbage'), " +
@@ -330,7 +350,11 @@ const tickCell = (im, now) =>
 {
   const NOW = "2026-10-12T12:00:00";
   const cellBody = (im) =>
-    runWithFrozenClock(NOW, sandbox(JSON.stringify(im), null) + FNS + "\nreturn immunityCellBody(shipData.immunity)");
+    runWithFrozenClock(
+      NOW,
+      sandbox(null) + FNS + "\nreturn immunityCellBody(shipData.immunity)",
+      { __IMMUNITY_JSON__: immunityJson(im) }
+    );
   for (const [off, desc] of [[3599, "3599s"], [0, "delta 0"], [-1, "delta -1s"]]) {
     for (const active of [true, false]) {
       const im = { active, until: untilOf(off, NOW) };
