@@ -13,8 +13,8 @@ Cliente no oficial de Pixel Starships: backend Python (`aiohttp` + XML), gateway
 
 ## Verificación
 
-- `uv run python -m pytest -q` — suite local completa, sin red.
-- `python -m pytest -q` — mismo comando en CI; `testpaths = ["tests"]` recoge también los tests de nave y frontend.
+- `uv run python -m pytest -q` — suite local completa, sin red; CI usa `python -m pytest -q`. `testpaths = ["tests"]` excluye el smoke de la raíz.
+- Focaliza con `uv run python -m pytest tests/test_auth_unit.py -q` o `uv run python -m pytest tests/test_auth_unit.py::test_create_checksum_formula_exacta -q`.
 - `gitleaks detect --no-banner --source . --config .gitleaks.toml` — escaneo local de secretos documentado en `.gitleaks.toml`.
 - `uv run python test_auth.py` — smoke contra producción: crea una cuenta web temporal con `DeviceLogin17`; ejecútalo solo cuando se busque esa verificación en vivo.
 - CI corre pytest + gitleaks en PRs a `develop`. No hay formatter, linter ni type checker configurados.
@@ -24,12 +24,11 @@ Cliente no oficial de Pixel Starships: backend Python (`aiohttp` + XML), gateway
 - `transport.py`: cliente HTTP/XML compartido. PSS devuelve HTTP 200 incluso en errores; `errorMessage` se convierte en `PssApiError`. Conserva el caso especial `errorCode` + `<User>` como respuesta estructurada.
 - `auth.py`: login de 3 pasos, checksums, refresh y persistencia. `api.py`: sesiones en memoria, restauración, heartbeats y serialización REST. `ship.py`/`game.py`: servicios y dataclasses; `designs.py`: catálogos y stats.
 - Identificadores Python en inglés y `snake_case`; atributos XML con capitalización exacta (`BattleCharacterHp`, `CharacterName`). Los parsers usan dataclasses con `from_xml`; los numéricos vacíos se normalizan con `or 0`.
-- Comentarios, docstrings, UI y nombres de tests están principalmente en español.
-- Tests unitarios sin red: transporte fake, `asyncio.run` y XML fijo. Redirige `auth_module.TOKENS_FILE` a `tmp_path` con `monkeypatch`, como en `tests/test_auth_unit.py`, para aislar `~/.pss-client`.
+- Docstrings, UI y nombres de tests están principalmente en español.
+- El fixture autouse de `tests/conftest.py` ya redirige `TOKENS_FILE` a `tmp_path`, limpia las sesiones y desactiva heartbeats; extiéndelo si añades estado global. Usa transporte fake (`FakeHttp`/`FakePssApi`), `asyncio.run` y XML fijo, sin red ni `pytest-asyncio`.
 - Salvo `/` y `/health`, los endpoints del gateway son POST JSON con `session_token`; sesión inválida devuelve 401 estructurado y errores PSS 400/500 con `detail`. Al cambiar el contrato, actualiza `docs/API.md`.
-- Frontend vanilla en `frontend/index.html`: sesión y catálogo en `localStorage`, colores mediante variables de `:root` y filas de `<tbody>` mediante `row()`; `test_frontend_html.py` comprueba estas dos últimas reglas.
-- `develop` es la rama base. Los commits usan prefijos `feat:`, `fix:`, `docs:`, `ci:` y suelen referenciar issues (`feat: issue #3 — …`).
-- **Los mensajes de commit se escriben en español** (asunto y cuerpo), igual que el historial del repo, aunque el texto circundante esté en otro idioma. El prefijo sigue siendo el tipo de Conventional Commits (`feat:`, `fix:`, `docs:`…); la descripción va en español.
+- Frontend vanilla en `frontend/index.html`: sesión y catálogo en `localStorage`, colores mediante variables de `:root` y filas de `<tbody>` mediante `row()`; `test_frontend_html.py` comprueba estas dos últimas reglas con regex sobre el source, así que conserva los patrones que busca.
+- `develop` es la rama base. Los commits usan Conventional Commits (`feat:`, `fix:`, `docs:`, `ci:`…) y suelen referenciar issues; **asunto y cuerpo se escriben en español**, aunque el texto circundante esté en otro idioma.
 - Consulta `docs/REVERSE-ENGINEERING.md` antes de cambiar checksums, fórmulas de stats o supuestos sobre mecánicas del juego.
 
 ## Pitfalls específicos de PSS
