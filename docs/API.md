@@ -114,7 +114,7 @@ Campos derivados y qué significan:
 
 - `ship.hp` — casco: es el **daño pendiente de reparar**, no un HP actual (issue #1).
 - `ship.shield` — **siempre 0 fuera de batalla** (issue #1); ver `shield_info`.
-- `immunity` — inmunidad PvP derivada de `ImmunityDate` (UTC): `{active: bool, until: "2026-10-04T19:06:36", raw: …}` (issue #4).
+- `immunity` — inmunidad PvP derivada de `ImmunityDate` (UTC): `{active: bool, until: "2026-10-04T19:06:36", raw: …}` (issue #4). `active` es `false` en cuanto vence, así que el frontend decide el estado "vencida" por `until` (no por `active`) para que la alerta no desaparezca en el re-sync siguiente.
 - `shield_info.max_shield` / `ship.max_shield` — escudo máximo de hangar: `Σ capacity × 100` de las salas Shield (issue #8).
 - `shield_info.rooms` — las salas que aportan ese máximo, con su `capacity` del catálogo.
 - `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7).

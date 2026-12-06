@@ -34,6 +34,13 @@ def _fn_body(src, name):
     return m.group(2)
 
 
+def _fn_src(src, name):
+    """Devuelve la firma y el cuerpo de function <name>() {...}."""
+    m = re.search(rf"function {name}\((.*?)\) \{{(.*?)\n\}}", src, re.S)
+    assert m, f"No se encontró function {name}() en index.html"
+    return m.group(0)
+
+
 # ---------- AC1: markup <tr> idéntico al resto de filas ----------
 
 def test_shieldrow_devuelve_row_helper(source):
@@ -111,15 +118,18 @@ def test_colores_de_las_filas_usan_variables_definidas(source):
 
 def test_immunityrow_calcula_countdown_en_cliente(source):
     """El countdown se computa en el cliente (no depende del backend)."""
-    body = _fn_body(source, "immunityRow")
-    assert "Date.now()" in body, (
-        "immunityRow() no calcula el restante contra Date.now() — "
+    src = _fn_src(source, "immunityCellBody")
+    assert "Date.now()" in src, (
+        "immunityCellBody() no calcula el restante contra Date.now() — "
         "el contador debe correr en el cliente (issue #4)"
     )
-    assert "padStart" in body, (
-        "immunityRow() no formatea el countdown (se esperaba padStart hh:mm:ss)"
+    assert "formatCountdown" in src, (
+        "immunityCellBody() no formatea el countdown (se esperaba formatCountdown)"
     )
-
+    fmt = _fn_body(source, "formatCountdown")
+    assert "padStart" in fmt, (
+        "formatCountdown() no formatea el countdown (se esperaba padStart hh:mm:ss)"
+    )
 
 def test_parse_utc_no_usa_date_naive(source):
     """ImmunityDate viaja en UTC: el parseo debe ser Date.UTC, no Date() naive."""
@@ -132,19 +142,18 @@ def test_parse_utc_no_usa_date_naive(source):
 
 def test_alerta_menor_1h_con_pill_warn(source):
     """<1h: fila en color de alerta (--warn) + pill '⚠ <1h'."""
-    body = _fn_body(source, "immunityRow")
-    assert "3600" in body, "immunityRow() no discrimina el umbral de 1h"
+    body = _fn_body(source, "immunityCellBody")
+    assert "3600" in body, "immunityCellBody() no discrimina el umbral de 1h"
     assert "var(--warn)" in body, "<1h debe usar var(--warn), no un color hardcodeado"
     assert "pill warn" in body, "<1h debe añadir la pill de alerta '⚠ <1h'"
 
 
 def test_inmunidad_vencida_en_danger(source):
     """Ya vencida (remainS=0): texto 'vencida' con var(--danger)."""
-    body = _fn_body(source, "immunityRow")
+    body = _fn_body(source, "immunityCellBody")
     assert "vencida" in body and "var(--danger)" in body, (
-        "immunityRow() no muestra el estado vencida con var(--danger)"
+        "immunityCellBody() no muestra el estado vencida con var(--danger)"
     )
-
 
 def test_tick_redibuja_solo_la_celda(source):
     """El tick de 1s actualiza la celda del contador, no toda la tabla."""
@@ -163,7 +172,7 @@ def test_tick_redibuja_solo_la_celda(source):
 
 
 def test_reloj_cada_1s_y_resync_60s(source):
-    """Tick de 1s + re-sync de /ship/info cada 60s (alineado al heartbeat)."""
+    """Tick de 1s + re-sync de /ship/info cada 60s (misma cadencia que el heartbeat)."""
     body = _fn_body(source, "startImmunityClock")
     assert "setInterval(tickImmunity, 1000)" in body, (
         "startImmunityClock() no arranca el tick de 1s"
@@ -182,48 +191,98 @@ def test_logout_detiene_el_reloj(source):
     )
 
 
-# ---------- Review PR #14: frontera exacta de vencida (remainS <= 0) ---------- #
+# ---------- Review PR #14: alerta de vencida durable + carrera de logout ---------- #
 
-def test_immunityrow_frontera_vencida_remain_le_0(source):
-    """La condición de vencida de immunityRow() es remainS <= 0 (frontera exacta).
+def test_alerta_vencida_no_depende_de_active(source):
+    """La alerta 'vencida' se decide por la fecha, no por `active` del backend.
 
-    La frontera debe ser la misma que usa tickImmunity(): <= 0. Con el clamp
-    de Math.max(0, ...) ambos operadores se comportan hoy igual, pero === 0
-    solo describía el instante exacto del vencimiento y quedaba a un paso de
-    mostrar una cuenta 00:00:00 vencida si el clamp cambiaba.
+    El backend marca active=false en cuanto vence la inmunidad
+    (pss_client/api.py::_immunity_info). Si la alerta dependiera de `active`,
+    desaparecería en el siguiente re-sync de 60s.
     """
-    body = _fn_body(source, "immunityRow")
+    body = _fn_body(source, "immunityCellBody")
+    vencida = body.find("vencida")
+    assert vencida != -1, "immunityCellBody() no tiene estado 'vencida'"
+    activo = body.find("!im.active")
+    assert activo == -1 or vencida < activo, (
+        "immunityCellBody() consulta `im.active` antes del estado 'vencida': "
+        "la alerta se perdería cuando el backend marque active=false"
+    )
+
+
+def test_vencida_usa_frontera_le_0(source):
+    """La frontera de vencida es remainS <= 0 (delta negativo o instante exacto)."""
+    body = _fn_body(source, "immunityCellBody")
     m = re.search(r"if \(remainS\s*(<=|===|==|<)\s*0\)", body)
-    assert m, "immunityRow() no tiene condición de vencida sobre remainS"
+    assert m, "immunityCellBody() no tiene condición de vencida sobre remainS"
     assert m.group(1) == "<=", (
-        f"immunityRow() marca vencida con remainS {m.group(1)} 0 — el tick usa "
-        "<= 0 y se autocorrige en 1s: el render inicial debe usar la misma "
-        "frontera exacta (issue del review del PR #14)"
+        f"immunityCellBody() marca vencida con remainS {m.group(1)} 0 — "
+        "debe ser <= 0 para cubrir también el delta negativo"
     )
 
 
-def test_immunityrow_y_tick_misma_condicion_vencida(source):
-    """immunityRow() y tickImmunity() comparten la MISMA condición de vencida."""
-    def cond(body):
-        m = re.search(r"if \(remainS\s*(<=|===|==|<)\s*0\)", body)
-        assert m, "no hay condición de vencida sobre remainS"
-        return m.group(1)
-    row_cond = cond(_fn_body(source, "immunityRow"))
-    tick_cond = cond(_fn_body(source, "tickImmunity"))
-    assert row_cond == tick_cond == "<=", (
-        "immunityRow() y tickImmunity() deben usar la misma frontera de vencida "
-        f"(remainS <= 0): hoy divergen (immunityRow {row_cond}, tick {tick_cond}) "
-        "y el render inicial puede mostrar una cuenta 00:00:00 ya vencida"
+def test_render_y_tick_comparten_el_formateador(source):
+    """immunityRow() y tickImmunity() delegan en immunityCellBody() (fuente única)."""
+    row_body = _fn_body(source, "immunityRow")
+    tick_body = _fn_body(source, "tickImmunity")
+    assert "immunityCellBody(" in row_body, (
+        "immunityRow() debe usar immunityCellBody() para componer la celda"
+    )
+    assert "immunityCellBody(" in tick_body, (
+        "tickImmunity() debe usar immunityCellBody() para redibujar la celda"
     )
 
 
-def test_tick_condicion_vencida_no_se_cambia(source):
-    """Guard: el tick sigue siendo la referencia de la frontera (remainS <= 0)."""
+def test_tick_localiza_la_celda_por_data_cell(source):
+    """El tick localiza la celda por data-cell, no por el texto visible de la fila."""
     body = _fn_body(source, "tickImmunity")
-    assert re.search(r"if \(remainS\s*<=\s*0\)", body), (
-        "tickImmunity() ya no usa remainS <= 0: es la referencia de la frontera "
-        "de vencida; si cambió a propósito, revisar también immunityRow() y "
-        "test_immunityrow_y_tick_misma_condicion_vencida"
+    assert 'data-cell="immunity"' in body, (
+        "tickImmunity() debe localizar la celda con el selector data-cell=\"immunity\""
+    )
+    assert "textContent" not in body, (
+        "tickImmunity() no debe buscar la fila por su texto: el label vive en "
+        "IMMUNITY_LABEL y la celda se marca con data-cell"
+    )
+
+
+def test_row_soporta_data_cell(source):
+    """row() acepta un data-cell opcional para anclar la celda del contador."""
+    body = _fn_body(source, "row")
+    assert "data-cell" in body, (
+        "row() no emite data-cell: el tick no puede localizar la celda"
+    )
+
+
+def test_logout_invalida_peticiones_en_vuelo(source):
+    """doLogout() invalida las respuestas en vuelo antes de cerrar sesión."""
+    body = _fn_body(source, "doLogout")
+    assert "sessionGeneration++" in body, (
+        "doLogout() no incrementa sessionGeneration: un loadShip() en vuelo "
+        "podría resucitar el reloj y repintar el dashboard tras cerrar sesión"
+    )
+    assert body.index("stopImmunityClock()") < body.index("await api("), (
+        "doLogout() debe detener el reloj antes de esperar al logout"
+    )
+
+
+def test_loadship_descarta_respuestas_obsoletas(source):
+    """loadShip()/loadUser() descartan la respuesta si cambió la sesión."""
+    for name in ("loadShip", "loadUser"):
+        body = _fn_body(source, name)
+        assert "sessionGeneration" in body, (
+            f"{name}() debe comprobar sessionGeneration antes de pintar"
+        )
+        assert "token !== session" in body, (
+            f"{name}() debe descartar la respuesta si el session_token cambió"
+        )
+
+
+def test_parse_utc_rechaza_fechas_imposibles(source):
+    """parseUtc() valida el round-trip: 2026-99-99 no es una fecha válida."""
+    body = _fn_body(source, "parseUtc")
+    assert "getUTCFullYear" in body and "getUTCMonth" in body, (
+        "parseUtc() debe comprobar que las partes UTC hacen round-trip: "
+        "Date.UTC normaliza fechas imposibles (2026-99-99 -> 2034-06-07)"
     )
 
 

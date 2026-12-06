@@ -420,8 +420,10 @@ let session = null;
 let shipData = null;
 let userData = null;
 let designNames = null;  // {room_designs: {id: nombre}, ...}
+let sessionGeneration = 0; // invalida peticiones en vuelo tras logout/login
 let immunityTimer = null;   // tick de 1s: redibuja el contador en vivo
-let shipResyncTimer = null; // re-sync de /ship/info alineado con el heartbeat
+let shipResyncTimer = null; // re-sync de /ship/info con la cadencia del heartbeat
+const IMMUNITY_LABEL = 'Protección (inmunidad PvP)';
 
 function $(id) { return document.getElementById(id); }
 
@@ -496,12 +498,16 @@ async function doLogin(ev) {
 }
 
 async function doLogout() {
-  if (session) {
-    try { await api('/auth/logout', { session_token: session }); } catch (e) {}
-  }
-  localStorage.removeItem('pss_session');
+  const token = session;
+  // Invalida cualquier loadShip() en vuelo: si resolviese tras este logout,
+  // no debe repintar el dashboard ni resucitar el reloj (issue #4).
+  sessionGeneration++;
+  stopImmunityClock();
   session = null; shipData = null; userData = null;
-  stopImmunityClock();  // detiene el contador y el re-sync de /ship/info (issue #4)
+  localStorage.removeItem('pss_session');
+  if (token) {
+    try { await api('/auth/logout', { session_token: token }); } catch (e) {}
+  }
   $('dashView').classList.remove('active');
   $('loginView').style.display = 'flex';
   $('password').value = '';
@@ -509,6 +515,8 @@ async function doLogout() {
 
 /* ---------- DASHBOARD ---------- */
 function enterDashboard(user) {
+  sessionGeneration++;
+  stopImmunityClock();  // sesión nueva: descarta timers de la sesión anterior
   $('loginView').style.display = 'none';
   $('dashView').classList.add('active');
   if (user.name) $('userName').textContent = user.name;
@@ -528,8 +536,11 @@ function setPage(name) {
 }
 
 async function loadUser() {
+  const token = session, gen = sessionGeneration;
+  if (!token) return;
   try {
-    const data = await api('/user/me', { session_token: session });
+    const data = await api('/user/me', { session_token: token });
+    if (gen !== sessionGeneration || token !== session) return;
     userData = data.user || {};
     if (userData.name) { $('userName').textContent = userData.name; $('userAvatar').textContent = userData.name.trim()[0] || '•'; }
     if (userData.email) $('userEmail').textContent = userData.email;
@@ -538,23 +549,28 @@ async function loadUser() {
 }
 
 async function loadShip() {
+  const token = session, gen = sessionGeneration;
+  if (!token) return;
   try {
-    shipData = await api('/ship/info', { session_token: session });
+    const data = await api('/ship/info', { session_token: token });
+    // La respuesta es obsoleta si hubo logout o un nuevo login mientras volaba.
+    if (gen !== sessionGeneration || token !== session) return;
+    shipData = data;
     renderAll();
     startImmunityClock();
   } catch (e) {
+    if (gen !== sessionGeneration || token !== session) return;
     $('ovStats').innerHTML = `<div class="stat-card" style="grid-column: 1/-1;"><div class="error-box" style="display:block; margin:0;">${e.message}</div></div>`;
   }
 }
 
 /* ---------- Contador de inmunidad en vivo (issue #4) ---------- */
 // El countdown corre en el cliente (tick de 1s) para no martillar la API;
-// cada 60s se re-pide /ship/info alineado con el heartbeat del servidor
-// (también renueva ImmunityDate si el juego la extendió).
+// cada 60s se re-pide /ship/info con la misma cadencia que el heartbeat del
+// servidor (también renueva ImmunityDate si el juego la extendió).
 function startImmunityClock() {
   if (immunityTimer) return;  // ya corriendo
   immunityTimer = setInterval(tickImmunity, 1000);
-  if (shipResyncTimer) return;
   shipResyncTimer = setInterval(() => {
     if (session) loadShip();
   }, 60000);
@@ -566,43 +582,24 @@ function stopImmunityClock() {
 }
 
 // Tick de 1s: redibuja SOLO la celda del contador (no toda la tabla) para
-// que la cuenta baje en vivo sin parpadear el resto del Resumen. La fila
-// se localiza por su etiqueta (no es la última de la tabla).
+// que la cuenta baje en vivo sin parpadear el resto del Resumen. La celda
+// se localiza por data-cell, no por el texto visible de la fila.
 function tickImmunity() {
   const im = shipData?.immunity;
   if (!im) { stopImmunityClock(); return; }
-  if (!im.active) return;
-  const untilDate = parseUtc(im.until);
-  if (!untilDate) return;
-  const tr = [...document.querySelectorAll('#ovShip tr')]
-    .find(r => r.textContent.includes('Protección (inmunidad PvP)'));
-  if (!tr) return;
-  const cell = tr.querySelector('td:last-child');
-  const remainS = Math.max(0, Math.floor((untilDate - Date.now()) / 1000));
-  if (remainS <= 0) {
-    if (cell) cell.innerHTML =
-      `<span style="color:var(--danger)">⚠ vencida${im.until ? ' (' + im.until.replace('T', ' ').slice(0, 16) + ')' : ''}</span>`;
-    return;
-  }
+  const cell = document.querySelector('#ovShip td[data-cell="immunity"]');
   if (!cell) return;
-  const h = Math.floor(remainS / 3600), m = Math.floor((remainS % 3600) / 60), sec = remainS % 60;
-  const pad = n => String(n).padStart(2, '0');
-  const countdown = `${pad(h)}:${pad(m)}:${pad(sec)}`;
-  if (remainS < 3600) {
-    cell.innerHTML =
-      `<span style="color:var(--warn)">activa — vence en ${countdown}</span> ` +
-      `<span class="pill warn">⚠ <1h</span>`;
-  } else {
-    cell.innerHTML =
-      `<span style="color:var(--success)">activa — vence en ${countdown}</span>`;
-  }
+  cell.innerHTML = immunityCellBody(im);
 }
 
 function stat(label, value, unit) {
   return `<div class="stat-card"><div class="label">${label}</div><div class="value">${value ?? '—'}${unit ? `<span class="unit">${unit}</span>` : ''}</div></div>`;
 }
 
-function row(k, v) { return `<tr><td class="sub2">${k}</td><td class="strong">${v ?? '—'}</td></tr>`; }
+function row(k, v, cell) {
+  const attr = cell ? ` data-cell="${cell}"` : '';
+  return `<tr><td class="sub2">${k}</td><td class="strong"${attr}>${v ?? '—'}</td></tr>`;
+}
 
 function statusPill(status) {
   const s = (status || '').toLowerCase();
@@ -635,46 +632,69 @@ function shieldRow() {
 // compara contra UTC para no depender de la zona horaria del navegador.
 function parseUtc(s) {
   // "2026-10-04T19:06:36" (la API no manda zona) -> Date en UTC
-  if (!s) return null;
+  if (!s || typeof s !== 'string') return null;
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
-  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+  const [y, mo, d, h, mi, se] = m.slice(1).map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
+  // Date.UTC normaliza fechas imposibles (2026-99-99 -> 2034-06-07): exigimos
+  // que las partes UTC hagan round-trip para no inventar una cuenta regresiva.
+  const ok = dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 &&
+    dt.getUTCDate() === d && dt.getUTCHours() === h &&
+    dt.getUTCMinutes() === mi && dt.getUTCSeconds() === se;
+  return ok ? dt : null;
+}
+
+// Segundos restantes formateados como hh:mm:ss.
+function formatCountdown(remainS) {
+  const h = Math.floor(remainS / 3600), m = Math.floor((remainS % 3600) / 60), sec = remainS % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(h)}:${pad(m)}:${pad(sec)}`;
+}
+
+// Fecha UTC ya parseada → "YYYY-MM-DD HH:MM" (texto plano, sin datos crudos
+// del servidor: el valor se compone con los campos UTC del Date).
+function formatUtc(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+}
+
+// Cuerpo de la celda de inmunidad. Fuente única para el render inicial y el
+// tick de 1s: ambos pintan exactamente lo mismo.
+function immunityCellBody(im, now = Date.now()) {
+  if (!im) return '';
+  const untilDate = parseUtc(im.until);
+  if (!untilDate) {
+    // Fecha no parseable: no fabricar una cuenta regresiva falsa (issue #4) ni
+    // volcar el dato crudo del servidor en el HTML.
+    return im.active
+      ? `<span style="color:var(--success)">activa hasta (fecha desconocida)</span>`
+      : `<span style="color:var(--text-3)">sin inmunidad activa</span>`;
+  }
+  const until = formatUtc(untilDate);
+  const remainS = Math.max(0, Math.floor((untilDate.getTime() - now) / 1000));
+  // El estado "vencida" se decide por la FECHA, no por `active`: el backend
+  // marca active=false en cuanto vence (docs/REVERSE-ENGINEERING.md), así que
+  // condicionarlo a `active` borraría la alerta roja en el siguiente re-sync.
+  if (remainS <= 0) {
+    return `<span style="color:var(--danger)">⚠ vencida (${until})</span>`;
+  }
+  if (!im.active) {
+    return `<span style="color:var(--text-3)">sin inmunidad activa (última: ${until})</span>`;
+  }
+  const countdown = formatCountdown(remainS);
+  if (remainS < 3600) {  // <1h: alerta de vencimiento (issue #4)
+    return `<span style="color:var(--warn)">activa — vence en ${countdown}</span> ` +
+      `<span class="pill warn">⚠ <1h</span>`;
+  }
+  return `<span style="color:var(--success)">activa — vence en ${countdown}</span>`;
 }
 
 function immunityRow() {
   const im = shipData?.immunity;
   if (!im) return '';
-  const until = im.until ? im.until.replace('T', ' ').slice(0, 16) : '';
-  if (!im.active) {
-    return row('Protección (inmunidad PvP)',
-      `<span style="color:var(--text-3)">sin inmunidad activa${until ? ' (última: ' + until + ')' : ''}</span>`);
-  }
-  const untilDate = parseUtc(im.until);
-  if (!untilDate) {
-    // Fecha no parseable: no fabricar una cuenta regresiva falsa (issue #4)
-    return row('Protección (inmunidad PvP)',
-      `<span style="color:var(--success)">activa hasta ${until || '(fecha desconocida)'}</span>`);
-  }
-  const remainS = Math.max(0, Math.floor((untilDate - Date.now()) / 1000));
-  // Misma frontera de vencida que tickImmunity() (<= 0, review PR #14). Con el
-  // clamp de Math.max el comportamiento hoy es idéntico, pero === 0 solo
-  // describía el instante exacto: si el clamp desapareciera, un delta negativo
-  // caería al countdown; <= 0 mantiene la ruta de vencida y la coherencia
-  // render inicial ↔ tick pase lo que pase con el clamp.
-  if (remainS <= 0) {
-    return row('Protección (inmunidad PvP)',
-      `<span style="color:var(--danger)">⚠ vencida${until ? ' (' + until + ')' : ''}</span>`);
-  }
-  const h = Math.floor(remainS / 3600), m = Math.floor((remainS % 3600) / 60), sec = remainS % 60;
-  const pad = n => String(n).padStart(2, '0');
-  const countdown = `${pad(h)}:${pad(m)}:${pad(sec)}`;
-  if (remainS < 3600) {  // < 1h: alerta de vencimiento (issue #4)
-    return row('Protección (inmunidad PvP)',
-      `<span style="color:var(--warn)">activa — vence en ${countdown}</span> ` +
-      `<span class="pill warn">⚠ <1h</span>`);
-  }
-  return row('Protección (inmunidad PvP)',
-    `<span style="color:var(--success)">activa — vence en ${countdown}</span>`);
+  return row(IMMUNITY_LABEL, immunityCellBody(im), 'immunity');
 }
 
 function renderOverview() {
