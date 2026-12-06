@@ -1,20 +1,3 @@
-/**
- * Matriz de bordes del contador de inmunidad (issue #4, review PR #14).
- *
- * Extrae las funciones REALES (parseUtc / formatCountdown / immunityCellBody /
- * immunityRow / tickImmunity) de frontend/index.html y las ejecuta en Node con
- * el reloj congelado y alineado al segundo. Cubre lo que los tests estáticos de
- * tests/test_frontend_html.py no pueden comprobar: el valor renderizado.
- *
- * Uso: node tests/edge_matrix.mjs   → todos los checks en PASS (exit 0)
- * Se ejecuta desde tests/test_frontend_immunity_runtime.py (se salta si no hay Node).
- *
- * El código se extrae del propio repositorio y se ejecuta en un contexto de
- * node:vm sin require/process ni generación dinámica de código; se asume que
- * frontend/index.html es fuente de confianza del repo, no input externo.
- * El sandbox solo aporta shipData, IMMUNITY_LABEL, row, stopImmunityClock y
- * document; el contexto añade únicamente los intrínsecos de JavaScript.
- */
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -130,10 +113,6 @@ function immunityJson(im) {
   return JSON.stringify({ active: im.active, until: im.until });
 }
 
-// --- entorno mínimo ---
-// cellExpr: función (selector) -> celda del contador para tickImmunity().
-//   null → sin document (immunityRow solo compone el string de row())
-//   () => null → DOM sin la celda (tick no-op)
 function sandbox(cellExpr) {
   return `
   const shipData = { immunity: JSON.parse(__IMMUNITY_JSON__) };
@@ -155,9 +134,7 @@ const CELL = `__cell`;
 const ROWS_PRESENT = `sel => sel === '#ovShip td[data-cell="immunity"]' ? ${CELL} : null`;
 
 function runWithFrozenClock(iso, code, globals = {}) {
-  // Reloj congelado al ms exacto del ISO destino (UTC). immunityCellBody y
-  // tickImmunity solo comparan contra Date.now(); parseUtc usa Date.UTC
-  // (estático), así que congelar Date.now basta.
+
   if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso)) {
     throw new Error(`ISO ya contiene zona horaria: ${iso}`);
   }
@@ -193,9 +170,6 @@ const tickCell = (im, now) =>
     { __IMMUNITY_JSON__: immunityJson(im) }
   );
 
-// ============================================================
-// Grupo A — immunityRow() render inicial: frontera <1h exacta
-// ============================================================
 {
   const NOW = "2026-10-12T12:00:00";
   const cases = [
@@ -216,14 +190,10 @@ const tickCell = (im, now) =>
   }
 }
 
-// ============================================================
-// Grupo B — render inicial de vencida: la alerta sobrevive al re-sync
-// ============================================================
 {
   const NOW = "2026-10-12T12:00:00";
   for (const off of [0, -1, -3600]) {
-    // `active` en false es lo que manda el backend tras vencer
-    // (pss_client/api.py: active = until > now). La alerta debe seguir roja.
+
     for (const active of [true, false]) {
       const out = renderRow({ active, until: untilOf(off, NOW) }, NOW);
       check(
@@ -232,8 +202,7 @@ const tickCell = (im, now) =>
       );
     }
   }
-  // Sin fecha parseable: no fabricar countdown (issue #4) ni volcar el valor
-  // crudo del servidor en el HTML: la celda compone la fecha desde el Date.
+
   {
     const out1 = renderRow({ active: true, until: "garbage" }, NOW);
     const out2 = renderRow({ active: true, until: null }, NOW);
@@ -247,8 +216,7 @@ const tickCell = (im, now) =>
         !out2.includes("vence en")
     );
   }
-  // Fecha imposible (2026-99-99): Date.UTC la normalizaría a 2034-06-07 y
-  // fabricaría un countdown falso. Debe tratarse como no parseable.
+
   {
     const out = renderRow({ active: true, until: "2026-99-99T09:00:00" }, NOW);
     check(
@@ -256,7 +224,7 @@ const tickCell = (im, now) =>
       !out.includes("vence en") && out.includes("activa hasta")
     );
   }
-  // Inactiva con fecha futura (estado incoherente del servidor): gris.
+
   {
     const out = renderRow({ active: false, until: untilOf(600, NOW) }, NOW);
     check(
@@ -277,9 +245,6 @@ const tickCell = (im, now) =>
   }
 }
 
-// ============================================================
-// Grupo C — tickImmunity(): misma celda, mismo cuerpo
-// ============================================================
 {
   const NOW = "2026-10-12T12:00:00";
   for (const off of [0, -1]) {
@@ -302,7 +267,7 @@ const tickCell = (im, now) =>
     const out = tickCell({ active: true, until: untilOf(3600, NOW) }, NOW);
     check("C: tick 3600s → verde sin pill (01:00:00)", out.includes("var(--success)") && !out.includes("pill warn") && out.includes("01:00:00"));
   }
-  // Sin celda en el DOM → no-op sin excepción
+
   {
     const out = runWithFrozenClock(
       NOW,
@@ -311,7 +276,7 @@ const tickCell = (im, now) =>
     );
     check("C: tick con celda ausente en DOM → no-op sin excepción", out === "no-op ok");
   }
-  // Sin datos → detiene timers limpio
+
   {
     const code =
       sandbox(null) + FNS +
@@ -321,9 +286,6 @@ const tickCell = (im, now) =>
   }
 }
 
-// ============================================================
-// Grupo D — parseUtc (UTC, no zona del navegador; fechas imposibles → null)
-// ============================================================
 {
   const NOW = "2026-10-12T12:00:00";
   const code =
@@ -344,9 +306,6 @@ const tickCell = (im, now) =>
   check("D: parseUtc('2026-10-12T12:60:00') → null (minuto fuera de rango)", out[7] === null);
 }
 
-// ============================================================
-// Grupo E — coherencia immunityRow ↔ tickImmunity
-// ============================================================
 {
   const NOW = "2026-10-12T12:00:00";
   const cellBody = (im) =>
@@ -367,7 +326,7 @@ const tickCell = (im, now) =>
       );
     }
   }
-  // La celda se localiza por data-cell, no por el texto visible de la fila.
+
   check(
     "E: immunityRow emite data-cell='immunity'",
     renderRow({ active: true, until: untilOf(3600, NOW) }, NOW).includes('data-cell="immunity"')
