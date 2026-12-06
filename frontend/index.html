@@ -20,6 +20,7 @@
   --accent: #7170ff;
   --accent-hover: #828fff;
   --success: #10b981;
+  --warn: #f2cf3b;
   --danger: #ff5555;
   --border: rgba(255,255,255,0.08);
   --border-subtle: rgba(255,255,255,0.05);
@@ -238,7 +239,7 @@ td.strong { color: var(--text); font-weight: 510; }
   color: var(--text-2);
 }
 .pill.ok { color: var(--success); border-color: rgba(16,185,129,0.3); }
-.pill.warn { color: #f2cf3b; border-color: rgba(242,207,59,0.3); }
+.pill.warn { color: var(--warn); border-color: rgba(242,207,59,0.3); }
 .pill.bad { color: var(--danger); border-color: rgba(255,85,85,0.3); }
 
 .loading { text-align: center; padding: 40px; color: var(--text-3); font-size: 14px; }
@@ -419,6 +420,10 @@ let session = null;
 let shipData = null;
 let userData = null;
 let designNames = null;  // {room_designs: {id: nombre}, ...}
+let sessionGeneration = 0;
+let immunityTimer = null;
+let shipResyncTimer = null;
+const IMMUNITY_LABEL = 'Protección (inmunidad PvP)';
 
 function $(id) { return document.getElementById(id); }
 
@@ -493,11 +498,14 @@ async function doLogin(ev) {
 }
 
 async function doLogout() {
-  if (session) {
-    try { await api('/auth/logout', { session_token: session }); } catch (e) {}
-  }
-  localStorage.removeItem('pss_session');
+  const token = session;
+  sessionGeneration++;
   session = null; shipData = null; userData = null;
+  stopImmunityClock();
+  localStorage.removeItem('pss_session');
+  if (token) {
+    try { await api('/auth/logout', { session_token: token }); } catch (e) {}
+  }
   $('dashView').classList.remove('active');
   $('loginView').style.display = 'flex';
   $('password').value = '';
@@ -505,6 +513,8 @@ async function doLogout() {
 
 /* ---------- DASHBOARD ---------- */
 function enterDashboard(user) {
+  sessionGeneration++;
+  stopImmunityClock();
   $('loginView').style.display = 'none';
   $('dashView').classList.add('active');
   if (user.name) $('userName').textContent = user.name;
@@ -524,8 +534,11 @@ function setPage(name) {
 }
 
 async function loadUser() {
+  const token = session, gen = sessionGeneration;
+  if (!token) return;
   try {
-    const data = await api('/user/me', { session_token: session });
+    const data = await api('/user/me', { session_token: token });
+    if (gen !== sessionGeneration || token !== session) return;
     userData = data.user || {};
     if (userData.name) { $('userName').textContent = userData.name; $('userAvatar').textContent = userData.name.trim()[0] || '•'; }
     if (userData.email) $('userEmail').textContent = userData.email;
@@ -534,19 +547,51 @@ async function loadUser() {
 }
 
 async function loadShip() {
+  const token = session, gen = sessionGeneration;
+  if (!token) return;
   try {
-    shipData = await api('/ship/info', { session_token: session });
+    const data = await api('/ship/info', { session_token: token });
+    if (gen !== sessionGeneration || token !== session) return;
+    shipData = data;
     renderAll();
+    startImmunityClock();
   } catch (e) {
+    if (gen !== sessionGeneration || token !== session) return;
     $('ovStats').innerHTML = `<div class="stat-card" style="grid-column: 1/-1;"><div class="error-box" style="display:block; margin:0;">${e.message}</div></div>`;
   }
+}
+
+function startImmunityClock() {
+  if (immunityTimer && shipResyncTimer) return;
+  stopImmunityClock();
+  const gen = sessionGeneration;
+  immunityTimer = setInterval(tickImmunity, 1000);
+  shipResyncTimer = setInterval(() => {
+    if (session && gen === sessionGeneration) loadShip();
+  }, 60000);
+}
+
+function stopImmunityClock() {
+  if (immunityTimer) { clearInterval(immunityTimer); immunityTimer = null; }
+  if (shipResyncTimer) { clearInterval(shipResyncTimer); shipResyncTimer = null; }
+}
+
+function tickImmunity() {
+  const im = shipData?.immunity;
+  if (!im) { stopImmunityClock(); return; }
+  const cell = document.querySelector('#ovShip td[data-cell="immunity"]');
+  if (!cell) return;
+  cell.innerHTML = immunityCellBody(im);
 }
 
 function stat(label, value, unit) {
   return `<div class="stat-card"><div class="label">${label}</div><div class="value">${value ?? '—'}${unit ? `<span class="unit">${unit}</span>` : ''}</div></div>`;
 }
 
-function row(k, v) { return `<tr><td class="sub2">${k}</td><td class="strong">${v ?? '—'}</td></tr>`; }
+function row(k, v, cell) {
+  const attr = cell ? ` data-cell="${cell}"` : '';
+  return `<tr><td class="sub2">${k}</td><td class="strong"${attr}>${v ?? '—'}</td></tr>`;
+}
 
 function statusPill(status) {
   const s = (status || '').toLowerCase();
@@ -572,17 +617,58 @@ function shieldRow() {
   return row('Escudo máximo', `${maxShield}${detail}`);
 }
 
-// Inmunidad PvP: el "escudo de protección" del juego (immunity shields).
-// Es el único valor de escudo/protección que la API expone para una nave
-// fuera de batalla (diagnóstico 2026-10-04, issue #1).
+function parseUtc(s) {
+  if (!s || typeof s !== 'string') return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const [y, mo, d, h, mi, se] = m.slice(1).map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
+  const ok = dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 &&
+    dt.getUTCDate() === d && dt.getUTCHours() === h &&
+    dt.getUTCMinutes() === mi && dt.getUTCSeconds() === se;
+  return ok ? dt : null;
+}
+
+function formatCountdown(remainS) {
+  const h = Math.floor(remainS / 3600), m = Math.floor((remainS % 3600) / 60), sec = remainS % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(h)}:${pad(m)}:${pad(sec)}`;
+}
+
+function formatUtc(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+}
+
+function immunityCellBody(im, now = Date.now()) {
+  if (!im) return '';
+  const untilDate = parseUtc(im.until);
+  if (!untilDate) {
+    return im.active
+      ? `<span style="color:var(--success)">activa hasta (fecha desconocida)</span>`
+      : `<span style="color:var(--text-3)">sin inmunidad activa</span>`;
+  }
+  const until = formatUtc(untilDate);
+  const remainS = Math.max(0, Math.floor((untilDate.getTime() - now) / 1000));
+  if (remainS <= 0) {
+    return `<span style="color:var(--danger)">⚠ vencida (${until})</span>`;
+  }
+  if (!im.active) {
+    return `<span style="color:var(--text-3)">sin inmunidad activa (última: ${until})</span>`;
+  }
+  const countdown = formatCountdown(remainS);
+  if (remainS < 3600) {
+    return `<span style="color:var(--warn)">activa — vence en ${countdown}</span> ` +
+      `<span class="pill warn">⚠ <1h</span>`;
+  }
+  return `<span style="color:var(--success)">activa — vence en ${countdown}</span>`;
+}
+
 function immunityRow() {
   const im = shipData?.immunity;
   if (!im) return '';
-  const until = im.until ? im.until.replace('T', ' ').slice(0, 16) : '';
-  const val = im.active
-    ? `<span style="color:var(--success)">activa hasta ${until}</span>`
-    : `<span style="color:var(--text-3)">sin inmunidad activa${until ? ' (última: ' + until + ')' : ''}</span>`;
-  return row('Protección (inmunidad PvP)', val);
+  return row(IMMUNITY_LABEL, immunityCellBody(im), 'immunity');
 }
 
 function renderOverview() {
