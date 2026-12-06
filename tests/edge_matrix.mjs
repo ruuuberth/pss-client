@@ -19,8 +19,13 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const html = readFileSync(new URL("../frontend/index.html", import.meta.url), "utf8");
-const SCRIPT = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
-if (!SCRIPT) throw new Error("No se encontró el <script> inline de frontend/index.html");
+const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)]
+  .map((m) => m[1])
+  .filter((src) => src.includes("function parseUtc("));
+if (scripts.length !== 1) {
+  throw new Error(`Se esperaba un único <script> con las funciones de inmunidad; encontrados ${scripts.length}`);
+}
+const SCRIPT = scripts[0];
 
 function skipString(src, i) {
   const quote = src[i];
@@ -95,10 +100,24 @@ const FNS =
 //   () => null → DOM sin la celda (tick no-op)
 function sandbox(rawImJson, cellExpr) {
   const parsed = JSON.parse(rawImJson);
-  if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
-    throw new Error("immunity debe ser un objeto JSON o null");
+  let normalized = null;
+  if (parsed !== null) {
+    if (typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("immunity debe ser un objeto JSON o null");
+    }
+    const unexpected = Object.keys(parsed).filter((k) => k !== "active" && k !== "until");
+    if (unexpected.length) {
+      throw new Error(`Claves inesperadas en immunity: ${unexpected.join(", ")}`);
+    }
+    if (typeof parsed.active !== "boolean") {
+      throw new Error("immunity.active debe ser boolean");
+    }
+    if (parsed.until !== null && typeof parsed.until !== "string") {
+      throw new Error("immunity.until debe ser string o null");
+    }
+    normalized = { active: parsed.active, until: parsed.until };
   }
-  const imJson = JSON.stringify(parsed);
+  const imJson = JSON.stringify(normalized);
   return `
   const shipData = { immunity: ${imJson} };
   const IMMUNITY_LABEL = "Protección (inmunidad PvP)";
