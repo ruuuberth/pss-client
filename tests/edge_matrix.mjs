@@ -8,6 +8,10 @@
  *
  * Uso: node tests/edge_matrix.mjs   → todos los checks en PASS (exit 0)
  * Se ejecuta desde tests/test_frontend_immunity_runtime.py (se salta si no hay Node).
+ *
+ * El código se extrae del propio repositorio y se ejecuta en un contexto de
+ * node:vm sin require/process ni generación dinámica de código; se asume que
+ * frontend/index.html es fuente de confianza del repo, no input externo.
  */
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -59,12 +63,18 @@ function findMatching(src, start, open, close) {
 
 function fnBody(name) {
   const start = SCRIPT.indexOf(`function ${name}(`);
-  if (start === -1) throw new Error(`No se encontró function ${name}()`);
-  const paren = SCRIPT.indexOf("(", start);
-  const parenEnd = findMatching(SCRIPT, paren, "(", ")");
-  const brace = SCRIPT.indexOf("{", parenEnd);
-  const braceEnd = findMatching(SCRIPT, brace, "{", "}");
-  return SCRIPT.slice(brace + 1, braceEnd);
+  if (start === -1) throw new Error(`No se encontró function ${name}() en el <script> inline`);
+  try {
+    const paren = SCRIPT.indexOf("(", start);
+    const parenEnd = findMatching(SCRIPT, paren, "(", ")");
+    const brace = SCRIPT.indexOf("{", parenEnd);
+    const braceEnd = findMatching(SCRIPT, brace, "{", "}");
+    const body = SCRIPT.slice(brace + 1, braceEnd);
+    if (!body.trim()) throw new Error("cuerpo vacío");
+    return body;
+  } catch (err) {
+    throw new Error(`No se pudo extraer function ${name}(): ${err.message}`);
+  }
 }
 
 const FNS =
@@ -79,7 +89,13 @@ const FNS =
 // cellExpr: función (selector) -> celda del contador para tickImmunity().
 //   null → sin document (immunityRow solo compone el string de row())
 //   () => null → DOM sin la celda (tick no-op)
-const sandbox = (imJson, cellExpr) => `
+function sandbox(rawImJson, cellExpr) {
+  const parsed = JSON.parse(rawImJson);
+  if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
+    throw new Error("immunity debe ser un objeto JSON o null");
+  }
+  const imJson = JSON.stringify(parsed);
+  return `
   const shipData = { immunity: ${imJson} };
   const IMMUNITY_LABEL = "Protección (inmunidad PvP)";
   const row = (k, v, cell) => "<tr><td class='sub2'>" + k + "</td><td class='strong'" +
@@ -93,6 +109,7 @@ const sandbox = (imJson, cellExpr) => `
       : ""
   }
 `;
+}
 
 const CELL = `__cell`;
 const ROWS_PRESENT = `sel => sel === '#ovShip td[data-cell="immunity"]' ? ${CELL} : null`;
@@ -103,7 +120,9 @@ function runWithFrozenClock(iso, code) {
   // (estático), así que congelar Date.now basta.
   const epoch = Date.parse(iso + "Z");
   if (Number.isNaN(epoch)) throw new Error("ISO inválido: " + iso);
-  const context = vm.createContext({});
+  const context = vm.createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false },
+  });
   vm.runInContext(`Date.now = () => ${epoch};`, context);
   return vm.runInContext(`(function () {\n${code}\n})()`, context, { timeout: 1000 });
 }
