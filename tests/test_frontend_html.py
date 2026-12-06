@@ -27,18 +27,65 @@ def source():
     return HTML.read_text(encoding="utf-8")
 
 
+def _skip_string(src, i):
+    quote = src[i]
+    i += 1
+    while i < len(src):
+        if src[i] == "\\":
+            i += 2
+            continue
+        if src[i] == quote:
+            return i + 1
+        i += 1
+    return i
+
+
+def _find_matching(src, start, open_ch, close_ch):
+    depth = 0
+    i = start
+    while i < len(src):
+        ch = src[i]
+        if ch in "\"'`":
+            i = _skip_string(src, i)
+            continue
+        if src.startswith("//", i):
+            end = src.find("\n", i + 2)
+            i = len(src) if end == -1 else end + 1
+            continue
+        if src.startswith("/*", i):
+            end = src.find("*/", i + 2)
+            i = len(src) if end == -1 else end + 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise AssertionError(f"No se encontró el cierre '{close_ch}'")
+
+
+def _fn_span(src, name):
+    start = src.find(f"function {name}(")
+    assert start != -1, f"No se encontró function {name}() en index.html"
+    paren = src.find("(", start)
+    paren_end = _find_matching(src, paren, "(", ")")
+    brace = src.find("{", paren_end)
+    brace_end = _find_matching(src, brace, "{", "}")
+    return start, brace, brace_end
+
+
 def _fn_body(src, name):
     """Devuelve el cuerpo de function <name>() {...} del script inline."""
-    m = re.search(rf"function {name}\((.*?)\) \{{(.*?)\n\}}", src, re.S)
-    assert m, f"No se encontró function {name}() en index.html"
-    return m.group(2)
+    _, brace, brace_end = _fn_span(src, name)
+    return src[brace + 1:brace_end]
 
 
 def _fn_src(src, name):
     """Devuelve la firma y el cuerpo de function <name>() {...}."""
-    m = re.search(rf"function {name}\((.*?)\) \{{(.*?)\n\}}", src, re.S)
-    assert m, f"No se encontró function {name}() en index.html"
-    return m.group(0)
+    start, _, brace_end = _fn_span(src, name)
+    return src[start:brace_end + 1]
 
 
 # ---------- AC1: markup <tr> idéntico al resto de filas ----------

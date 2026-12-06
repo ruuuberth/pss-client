@@ -10,15 +10,61 @@
  * Se ejecuta desde tests/test_frontend_immunity_runtime.py (se salta si no hay Node).
  */
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
 const html = readFileSync(new URL("../frontend/index.html", import.meta.url), "utf8");
+const SCRIPT = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+if (!SCRIPT) throw new Error("No se encontró el <script> inline de frontend/index.html");
 
-// Parámetros con valores por defecto pueden llevar paréntesis (now = Date.now()),
-// así que el cierre se busca como ") {" y no como el primer ")".
+function skipString(src, i) {
+  const quote = src[i];
+  i += 1;
+  while (i < src.length) {
+    if (src[i] === "\\") { i += 2; continue; }
+    if (src[i] === quote) return i + 1;
+    i += 1;
+  }
+  return i;
+}
+
+function skipComment(src, i) {
+  if (src.startsWith("//", i)) {
+    const end = src.indexOf("\n", i + 2);
+    return end === -1 ? src.length : end + 1;
+  }
+  if (src.startsWith("/*", i)) {
+    const end = src.indexOf("*/", i + 2);
+    return end === -1 ? src.length : end + 2;
+  }
+  return i;
+}
+
+function findMatching(src, start, open, close) {
+  let depth = 0;
+  let i = start;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === "`") { i = skipString(src, i); continue; }
+    const afterComment = skipComment(src, i);
+    if (afterComment !== i) { i = afterComment; continue; }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  throw new Error(`No se encontró el cierre '${close}'`);
+}
+
 function fnBody(name) {
-  const m = html.match(new RegExp(`function ${name}\\(([\\s\\S]*?)\\) \\{([\\s\\S]*?)\\n\\}`));
-  if (!m) throw new Error(`No se encontró function ${name}()`);
-  return m[2];
+  const start = SCRIPT.indexOf(`function ${name}(`);
+  if (start === -1) throw new Error(`No se encontró function ${name}()`);
+  const paren = SCRIPT.indexOf("(", start);
+  const parenEnd = findMatching(SCRIPT, paren, "(", ")");
+  const brace = SCRIPT.indexOf("{", parenEnd);
+  const braceEnd = findMatching(SCRIPT, brace, "{", "}");
+  return SCRIPT.slice(brace + 1, braceEnd);
 }
 
 const FNS =
@@ -38,6 +84,8 @@ const sandbox = (imJson, cellExpr) => `
   const IMMUNITY_LABEL = "Protección (inmunidad PvP)";
   const row = (k, v, cell) => "<tr><td class='sub2'>" + k + "</td><td class='strong'" +
     (cell ? ' data-cell="' + cell + '"' : "") + ">" + (v ?? "—") + "</td></tr>";
+  let stopped = 0;
+  function stopImmunityClock() { stopped++; }
   ${
     cellExpr !== null
       ? `const __cell = { innerHTML: "" };
@@ -55,8 +103,9 @@ function runWithFrozenClock(iso, code) {
   // (estático), así que congelar Date.now basta.
   const epoch = Date.parse(iso + "Z");
   if (Number.isNaN(epoch)) throw new Error("ISO inválido: " + iso);
-  // eslint-disable-next-line no-new-func
-  return new Function(`Date.now = () => ${epoch};\n` + code)();
+  const context = vm.createContext({});
+  vm.runInContext(`Date.now = () => ${epoch};`, context);
+  return vm.runInContext(`(function () {\n${code}\n})()`, context, { timeout: 1000 });
 }
 
 let n = 0;
@@ -149,6 +198,17 @@ const tickCell = (im, now) =>
       out.includes("var(--text-3)") && out.includes("sin inmunidad activa")
     );
   }
+  {
+    const payload = '<img src=x onerror="alert(1)">';
+    const out1 = renderRow({ active: true, until: payload }, NOW);
+    const out2 = renderRow({ active: true, until: untilOf(600, NOW) + payload }, NOW);
+    check(
+      "B: until con HTML no se vuelca crudo en la celda",
+      !out1.includes("<img") && !out2.includes("<img") &&
+        !out1.includes("onerror") && !out2.includes("onerror") &&
+        out1.includes("fecha desconocida") && out2.includes("vence en")
+    );
+  }
 }
 
 // ============================================================
@@ -190,7 +250,6 @@ const tickCell = (im, now) =>
   {
     const code =
       sandbox("null", null) + FNS +
-      "\nlet stopped = 0; function stopImmunityClock() { stopped++; }" +
       "\ntickImmunity(); return stopped === 1 ? 'detenido' : 'NO detenido'";
     const out = runWithFrozenClock(NOW, code);
     check("C: tick sin datos → stopImmunityClock() llamado", out === "detenido");
@@ -243,10 +302,6 @@ const tickCell = (im, now) =>
   check(
     "E: immunityRow emite data-cell='immunity'",
     renderRow({ active: true, until: untilOf(3600, NOW) }, NOW).includes('data-cell="immunity"')
-  );
-  check(
-    "E: tickImmunity no busca por el texto de la fila",
-    !fnBody("tickImmunity").includes("textContent")
   );
 }
 

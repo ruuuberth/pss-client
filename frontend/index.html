@@ -569,7 +569,8 @@ async function loadShip() {
 // cada 60s se re-pide /ship/info con la misma cadencia que el heartbeat del
 // servidor (también renueva ImmunityDate si el juego la extendió).
 function startImmunityClock() {
-  if (immunityTimer) return;  // ya corriendo
+  if (immunityTimer && shipResyncTimer) return;  // ya corriendo
+  stopImmunityClock();
   immunityTimer = setInterval(tickImmunity, 1000);
   shipResyncTimer = setInterval(() => {
     if (session) loadShip();
