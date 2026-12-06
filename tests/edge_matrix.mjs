@@ -12,6 +12,8 @@
  * El código se extrae del propio repositorio y se ejecuta en un contexto de
  * node:vm sin require/process ni generación dinámica de código; se asume que
  * frontend/index.html es fuente de confianza del repo, no input externo.
+ * El sandbox solo aporta shipData, IMMUNITY_LABEL, row, stopImmunityClock y
+ * document; el contexto añade únicamente los intrínsecos de JavaScript.
  */
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -62,8 +64,10 @@ function findMatching(src, start, open, close) {
 }
 
 function fnBody(name) {
-  const start = SCRIPT.indexOf(`function ${name}(`);
-  if (start === -1) throw new Error(`No se encontró function ${name}() en el <script> inline`);
+  const start = SCRIPT.search(new RegExp(`(?:^|\\n)function\\s+${name}\\s*\\(`));
+  if (start === -1) {
+    throw new Error(`No se encontró la declaración function ${name}() al inicio de línea`);
+  }
   try {
     const paren = SCRIPT.indexOf("(", start);
     const parenEnd = findMatching(SCRIPT, paren, "(", ")");
@@ -118,6 +122,9 @@ function runWithFrozenClock(iso, code) {
   // Reloj congelado al ms exacto del ISO destino (UTC). immunityCellBody y
   // tickImmunity solo comparan contra Date.now(); parseUtc usa Date.UTC
   // (estático), así que congelar Date.now basta.
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso)) {
+    throw new Error(`ISO ya contiene zona horaria: ${iso}`);
+  }
   const epoch = Date.parse(iso + "Z");
   if (Number.isNaN(epoch)) throw new Error("ISO inválido: " + iso);
   const context = vm.createContext(Object.create(null), {

@@ -502,8 +502,8 @@ async function doLogout() {
   // Invalida cualquier loadShip() en vuelo: si resolviese tras este logout,
   // no debe repintar el dashboard ni resucitar el reloj (issue #4).
   sessionGeneration++;
-  stopImmunityClock();
   session = null; shipData = null; userData = null;
+  stopImmunityClock();
   localStorage.removeItem('pss_session');
   if (token) {
     try { await api('/auth/logout', { session_token: token }); } catch (e) {}
@@ -571,9 +571,10 @@ async function loadShip() {
 function startImmunityClock() {
   if (immunityTimer && shipResyncTimer) return;  // ya corriendo
   stopImmunityClock();
+  const gen = sessionGeneration;
   immunityTimer = setInterval(tickImmunity, 1000);
   shipResyncTimer = setInterval(() => {
-    if (session) loadShip();
+    if (session && gen === sessionGeneration) loadShip();
   }, 60000);
 }
 
