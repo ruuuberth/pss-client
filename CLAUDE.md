@@ -80,4 +80,4 @@ Notable contract tests: `tests/test_ship_api.py` checks the `/ship/info` enrichm
 
 ## Agent skills
 
-Skill configuration lives in `AGENTS.md` (§ Agent skills) and in `docs/agents/` (`issue-tracker.md`, `domain.md`).
+Skill configuration lives in `AGENTS.md` (§ Agent skills) and in `docs/agents/` (`issue-tracker.md`, `triage-labels.md`, `domain.md`).
