@@ -77,3 +77,7 @@ Notable contract tests: `tests/test_ship_api.py` checks the `/ship/info` enrichm
 - `pss-client.log` at the repo root is DEBUG with XML fragments; it and `~/.pss-client/tokens.json` contain sensitive data. The log is git-ignored.
 - PSS returns HTTP 200 even on errors: `errorMessage` lives in the XML and is converted to `PssApiError` in `transport.py`. Keep the special case where `errorCode` **plus a `<User>` child** is a structured response (e.g. `linked_account`), not a flat error.
 - PSS game semantics that are easy to misread: `Shield=0` outside battle is normal (persistent protection is `ImmunityDate`, PvP immunity, in UTC; max shield is derived from Shield rooms). `Ship.Hp` is pending repair damage. A character's max HP is catalog-derived and includes the gym bonus.
+
+## Agent skills
+
+Skill configuration lives in `AGENTS.md` (§ Agent skills) and in `docs/agents/` (`issue-tracker.md`, `domain.md`).

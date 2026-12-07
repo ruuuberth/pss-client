@@ -40,3 +40,13 @@ Cliente no oficial de Pixel Starships: backend Python (`aiohttp` + XML), gateway
 - El accessToken dura unos 52 min y se renueva a los 45; el `session_token` del navegador es aleatorio y persistido en `tokens.json`, y debe permanecer estable entre renovaciones, re-logins y reinicios sin ser derivable del email.
 - `ListAllStaticDesigns`/`ListAllDynamicDesigns` devuelven `base64(gzip(XML))`, no XML directo. Hay que obtener primero las versiones con `GetLatestVersion4`: versiones en 0 producen un catálogo vacío. El catálogo estático pesa unos 13.5 MB y se cachea por proceso.
 - `Shield=0` fuera de batalla es normal; la protección persistente es `ImmunityDate` (UTC) y el máximo se deriva de salas Shield. `Ship.Hp` representa daño pendiente de reparar.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues (`ruuuberth/pss-client`) and are managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context layout: `GLOSSARY.md` at the repo root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
