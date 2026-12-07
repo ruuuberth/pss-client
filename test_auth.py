@@ -1,13 +1,3 @@
-"""Smoke test end-to-end del backend de auth de pss_client.
-
-Valida el PASO 1 del flujo de login (DeviceLogin17 con deviceKey desechable)
-contra la API real — sin credenciales del usuario. El flujo completo
-(email+password) se prueba desde el frontend con las credenciales reales.
-
-Uso:
-    cd /home/naowh/Work/pss-client && uv run python test_auth.py
-"""
-
 import asyncio
 import sys
 from datetime import datetime, timezone
@@ -20,15 +10,12 @@ from pss_client.transport import PssApiError
 
 
 async def main() -> None:
-    # 1) Test unitario de la fórmula del checksum
     dk = str(uuid4())
     now = datetime.now(timezone.utc)
     checksum = create_checksum(dk, now, "DeviceTypeAndroid")
     assert len(checksum) == 32, checksum
     print(f"[unit] create_checksum OK -> {checksum}")
 
-    # 2) Test del PASO 1: DeviceLogin17 con deviceKey desechable
-    #    (debe devolver un UserLogin de cuenta web temporal)
     async with PssAuth() as auth:
         try:
             node = await auth._device_login_raw(dk)

@@ -1,5 +1,3 @@
-"""Servicios de nave (ship) para la API de Pixel Starships."""
-
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
@@ -26,9 +24,6 @@ class Character:
     ability_design_id: int
     current_room_id: int
     sprite_design_id: int
-    # entrenamiento del gym (issue #7): GetShipByUserId expone estos campos
-    # por personaje; *Improvement es el bonus persistido (p.ej. HpImprovement
-    # entra al max HP como base*(100+g)/100 — GetMaxHPForLevel RVA 0x3853E20).
     hp_improvement: int = 0
     attack_improvement: int = 0
     pilot_improvement: int = 0
@@ -52,7 +47,7 @@ class Character:
             character_design_id=int(node.attrib.get("CharacterDesignId", 0)),
             name=node.attrib.get("CharacterName", ""),
             hp=float(node.attrib.get("BattleCharacterHp", 0) or 0),
-            max_hp=0,  # el max HP real viene del CharacterDesign (catálogo)
+            max_hp=0,
             shield=0,
             max_shield=0,
             room_id=int(node.attrib.get("DesignatedRoomId", 0)),
@@ -90,7 +85,6 @@ class Room:
 
     @classmethod
     def from_xml(cls, node: ET.Element) -> "Room":
-        # los personajes asignados vienen anidados como <Character RoomId=...>
         char_ids = [int(c.attrib.get("CharacterId", 0))
                     for c in node.findall(".//Character")]
         return cls(
@@ -126,7 +120,6 @@ class Item:
 
 @dataclass
 class Ship:
-    """Información de la nave del jugador."""
     ship_id: int
     ship_name: str
     ship_level: int
@@ -149,11 +142,6 @@ class Ship:
     skin_opacity_value: float
     sticker_string: str
     tags: str
-    # estado temporal (todo lo que el XML expone del estado de la nave):
-    #   immunity_date: hasta cuándo la nave tiene inmunidad PvP (el "escudo
-    #     de protección" que el juego menciona en su UI: "immunity shields")
-    #   status_start_date: desde cuándo está en el ShipStatus actual
-    #   update_date: último update del registro en el servidor
     immunity_date: Optional[str] = None
     status_start_date: Optional[str] = None
     update_date: Optional[str] = None
@@ -201,8 +189,6 @@ class Ship:
 
 
 class PssShipService:
-    """Servicio para obtener información de naves."""
-
     def __init__(self, http_client: PssHttpClient):
         self._http = http_client
 
@@ -212,7 +198,6 @@ class PssShipService:
         user_id: int,
         client_datetime: Optional[datetime] = None,
     ) -> Ship:
-        """GET ShipService/GetShipByUserId - Obtiene la nave principal del usuario."""
         from datetime import timezone
         client_datetime = client_datetime or datetime.now(timezone.utc)
         cdt = client_datetime.strftime("%Y-%m-%dT%H:%M:%S")

@@ -1,9 +1,3 @@
-"""API REST wrapper para pss_client - permite usar el backend desde un frontend web.
-
-Método de autenticación ÚNICO: email + contraseña (flujo pss-companion de 3 pasos).
-Los demás métodos (device-key, steam, checksum debug) fueron eliminados a petición.
-"""
-
 import logging
 import math
 import sys
@@ -24,7 +18,6 @@ from pss_client.ship import PssShipService
 from pss_client.game import PssGameService, create_action_checksum
 from pss_client.designs import get_design_catalog, stat_for_level, max_hp_for
 
-# --- Logging: archivo + consola ---------------------------------------------- #
 LOG_FILE = os.path.join(os.path.dirname(__file__), "..", "pss-client.log")
 logging.basicConfig(
     level=logging.DEBUG,
@@ -46,7 +39,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Servir archivos estáticos del frontend
 frontend_dir = os.path.join(os.path.dirname(__file__), "..", "frontend")
 app.mount("/static", StaticFiles(directory=frontend_dir), name="static")
 
@@ -59,19 +51,11 @@ async def root():
 async def health():
     return {"status": "ok", "service": "pss-api-gateway"}
 
-# Estado global de sesiones autenticadas (en producción usar Redis/DB)
 active_sessions: dict[str, UserLogin] = {}
-_heartbeat_tasks: dict[str, asyncio.Task] = {}  # session_token -> task
+_heartbeat_tasks: dict[str, asyncio.Task] = {}
 
 
 def _immunity_info(immunity_date: Optional[str]) -> dict:
-    """Interpreta ImmunityDate: el 'escudo de protección' PvP del juego.
-
-    El juego lo llama "immunity shields" ("You can use immunity shields to
-    prevent your ship from being attacked while you are away"). Las fechas
-    de la API vienen en UTC (verificado: UpdateDate coincide con la hora de
-    las peticiones).
-    """
     from datetime import datetime, timezone
     if not immunity_date:
         return {"active": False, "until": None, "raw": None}
@@ -85,14 +69,6 @@ def _immunity_info(immunity_date: Optional[str]) -> dict:
 
 
 def _restore_sessions() -> int:
-    """Restaura las sesiones persistidas en ~/.pss-client/tokens.json.
-
-    Al arrancar, las cuentas con accessToken y session_token guardados
-    vuelven a estar disponibles sin re-login (el navegador conserva su
-    session_token). Los tokens.json antiguos, sin session_token aleatorio,
-    no se restauran: el token derivado del email ya no es válido y el
-    usuario debe re-loguear una vez.
-    """
     from pss_client.auth import _load_tokens
     restored = 0
     for email, t in _load_tokens().items():
@@ -120,13 +96,6 @@ async def _on_startup() -> None:
 
 
 async def _refresh_session_token(session_token: str) -> bool:
-    """Renueva el accessToken caducado de una sesión con su refreshToken.
-
-    Los accessToken de PSS duran ~52 min (verificado 2026-10-04: la sesión
-    funcionó 51 min y luego "Failed to authorize access token."). El juego
-    pide uno nuevo con el RefreshToken persistido — mismo canje del paso 3.
-    El session_token del navegador NO cambia (se actualiza el token interno).
-    """
     login = active_sessions.get(session_token)
     if not login:
         return False
@@ -157,22 +126,10 @@ async def _refresh_session_token(session_token: str) -> bool:
     return False
 
 
-# Renovación PROACTIVA: los accessToken de PSS viven ~52 min (medida real
-# del log 2026-10-04: 51 heartbeats OK consecutivos → "Failed to authorize
-# access token", ver issue #3). Se renueva a los 45 min con margen, ANTES
-# del fallo reactivo del heartbeat.
-PROACTIVE_REFRESH_AFTER = 45 * 60  # segundos
+PROACTIVE_REFRESH_AFTER = 45 * 60
 
 
 def _access_token_age_seconds(login: UserLogin) -> Optional[float]:
-    """Edad del accessToken actual según el 'saved_at' persistido en tokens.json.
-
-    saved_at se actualiza en cada renovación (_save_token lo escribe siempre),
-    así que refleja la emisión REAL del token — incluso tras un reinicio del
-    server (_restore_sessions trae tokens ya viejos; usar la hora de arranque
-    del loop los trataría como recién emitidos y dejaría pasar la expiración).
-    Devuelve None si no hay saved_at (se renueva por la vía reactiva).
-    """
     from pss_client.auth import _email_for_user, _load_tokens
     email = _email_for_user(login.user_id)
     if not email:
@@ -188,16 +145,6 @@ def _access_token_age_seconds(login: UserLogin) -> Optional[float]:
 
 
 async def _heartbeat_loop(session_token: str, interval: int = 60):
-    """Envía HeartBeat4 cada `interval` segundos mientras la sesión viva.
-
-    Replica el heartbeat del juego (UserManager.CheckHeartbeat -> POST
-    UserService/HeartBeat4) para mantener la cuenta marcada Online en el
-    servidor de PSS (ShipStatus Online en el XML de la nave).
-
-    Además del reintento reactivo (fallo → renovar → reintentar), renueva
-    PROACTIVAMENTE el accessToken a los 45 min de emisión para que el
-    heartbeat (y cualquier llamada del usuario) nunca vea un token muerto.
-    """
     login = active_sessions.get(session_token)
     if not login:
         return
@@ -207,16 +154,14 @@ async def _heartbeat_loop(session_token: str, interval: int = 60):
             await asyncio.sleep(interval)
             login = active_sessions.get(session_token)
             if not login:
-                break  # sesión cerrada
-            # Renovación PROACTIVA: a los 45 min de EMISIÓN (saved_at real,
-            # no de arranque del loop) pedir token nuevo antes del fallo.
+                break
             age = _access_token_age_seconds(login)
             if age is not None and age >= PROACTIVE_REFRESH_AFTER:
                 if await _refresh_session_token(session_token):
                     logger.info(
                         "[heartbeat] token renovado proactivamente para user %s "
                         "(age %.0f min)", login.user_id, age / 60)
-                    continue  # token fresco → siguiente ciclo normal
+                    continue
                 logger.warning(
                     "[heartbeat] renovación proactiva falló para user %s "
                     "(age %.0f min) — la reactiva actuará al fallar",
@@ -226,7 +171,6 @@ async def _heartbeat_loop(session_token: str, interval: int = 60):
                 game = PssGameService(http)
                 await game.send_heartbeat(login.access_token)
             except Exception as exc:
-                # token caducado (~52 min) → renovar con el refresh y reintentar
                 logger.warning("[heartbeat] fallo para user %s: %r — renovando token",
                                login.user_id, exc)
                 if await _refresh_session_token(session_token):
@@ -249,7 +193,6 @@ def _start_heartbeat(session_token: str):
             _heartbeat_loop(session_token))
 
 
-# --- Auth: ÚNICO método email+password -------------------------------------- #
 
 class LoginRequest(BaseModel):
     email: str
@@ -262,7 +205,6 @@ class SessionRequest(BaseModel):
 
 @app.post("/auth/login")
 async def login(req: LoginRequest):
-    """Login con email y contraseña (flujo pss-companion de 3 pasos)."""
     logger.info("[login] intento login email=%s", req.email)
     async with PssAuth() as auth:
         try:
@@ -276,7 +218,6 @@ async def login(req: LoginRequest):
             _start_heartbeat(session_token)
             logger.info("[login] LOGIN OK user_id=%s session=%s (heartbeat ON)",
                         login.user_id, session_token)
-            # Datos del usuario para el dashboard (nombre, créditos, trofeos...)
             user_info = _extract_user_info(login)
             return {
                 "success": True,
@@ -297,7 +238,6 @@ async def login(req: LoginRequest):
 
 
 def _extract_user_info(login: UserLogin) -> dict:
-    """Extrae los datos del <User> embebido en raw (si existe)."""
     raw = getattr(login, "raw", None) or {}
     info = {
         "user_id": login.user_id,
@@ -310,10 +250,8 @@ def _extract_user_info(login: UserLogin) -> dict:
     return {k: v for k, v in info.items() if v is not None}
 
 
-# --- Sesión ----------------------------------------------------------------- #
 
 def _session_expired_error() -> HTTPException:
-    """401 estructurado que el frontend detecta por `detail.reason`."""
     return HTTPException(status_code=401, detail={
         "reason": "session_expired",
         "message": "Sesión expirada, inicia sesión de nuevo",
@@ -323,20 +261,12 @@ def _session_expired_error() -> HTTPException:
 def _require_session(session_token: str) -> UserLogin:
     login = active_sessions.get(session_token)
     if not login:
-        # El frontend muestra el aviso en el login en vez de limpiar en silencio.
         raise _session_expired_error()
     return login
 
 
 @app.post("/auth/logout")
 async def logout(req: SessionRequest):
-    """Cierra la sesión local e invalida el token persistido (logout durable).
-
-    Además de borrar la sesión en memoria y detener su heartbeat, elimina el
-    session_token/accessToken de tokens.json: un reinicio posterior no puede
-    restaurar la sesión capturada. El refreshToken se conserva para que el
-    próximo login entre directo (paso 0).
-    """
     login = active_sessions.pop(req.session_token, None)
     task = _heartbeat_tasks.pop(req.session_token, None)
     if task is not None:
@@ -352,20 +282,13 @@ async def logout(req: SessionRequest):
 
 @app.post("/auth/refresh")
 async def auth_refresh(req: SessionRequest):
-    """Fuerza la renovación del accessToken de una sesión (tests manuales).
-
-    Devuelve renewed=False si la sesión no existe o el refreshToken ya no
-    sirve — el caller entonces debe re-loguear (401 del resto de endpoints).
-    """
     renewed = await _refresh_session_token(req.session_token)
     return {"success": True, "renewed": renewed}
 
 
-# --- User / cuenta ----------------------------------------------------------- #
 
 @app.post("/user/me")
 async def user_me(req: SessionRequest):
-    """Datos de la cuenta autenticada (desde GetCurrentUser)."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -377,12 +300,9 @@ async def user_me(req: SessionRequest):
                 accessToken=login.access_token,
             )
         except PssApiError as exc:
-            # accessToken caducado (~52 min) → renovar y reintentar
             if "authorize access token" not in str(exc).lower():
                 raise
             if not await _refresh_session_token(req.session_token):
-                # Refresh rechazado (revocado/expirado): la sesión ya no está
-                # autenticada. No devolver datos cacheados como si lo estuviera.
                 raise _session_expired_error()
             resp = await http.request(
                 "UserService/GetCurrentUser",
@@ -410,30 +330,14 @@ async def user_me(req: SessionRequest):
             },
         }
     except PssApiError as e:
-        # Fallo transitorio de la API (no revocación): el perfil cacheado del
-        # login sigue siendo útil, pero se marca stale para no fingir frescura.
         logger.warning("[user/me] error transitorio: %r", str(e))
         return {"success": True, "stale": True, "user": _extract_user_info(login)}
     finally:
         await http.close()
 
 
-# --- Ship -------------------------------------------------------------------- #
 
 def _capacity_as_int(value) -> int:
-    """Lee una capacity del catálogo como entero, tolerando valores no usables.
-
-    El catálogo puede traer cadenas vacías o no numéricas en `Capacity`; un
-    fallo aquí dentro del join aborta el sumatorio y el `except Exception` del
-    llamador descarta `shield_rooms` y `rooms_info`: `max_shield` cae a 0 y las
-    salas pierden nombre/tipo/nivel. Degradando cada sala a 0 por separado, sólo
-    se pierde lo que aporta esa sala. Los datos de personaje no se ven afectados:
-    se calculan antes del sumatorio, no en él.
-
-    La finitud se comprueba antes de convertir: `int(float("inf"))` lanza
-    OverflowError (no es ValueError, escaparía al except amplio del join) y
-    `int(float("nan"))` lanza ValueError. Ambos se degradan a 0.
-    """
     try:
         number = float(value or 0)
     except (TypeError, ValueError):
@@ -447,7 +351,6 @@ def _capacity_as_int(value) -> int:
 
 @app.post("/ship/info")
 async def get_ship_info(req: SessionRequest):
-    """Obtiene la información de la nave del usuario autenticado."""
     login = _require_session(req.session_token)
     try:
         http = PssHttpClient()
@@ -458,7 +361,6 @@ async def get_ship_info(req: SessionRequest):
                 user_id=login.user_id,
             )
         except PssApiError as exc:
-            # el accessToken caducó (~52 min) → renovar con el refresh y reintentar
             if "authorize access token" not in str(exc).lower():
                 raise
             if not await _refresh_session_token(req.session_token):
@@ -469,10 +371,6 @@ async def get_ship_info(req: SessionRequest):
             )
         await http.close()
 
-        # Join con el catálogo: identificar las shield rooms del usuario.
-        # El escudo no es un valor persistente del servidor (Shield=0 en el
-        # XML siempre); lo computa el motor de batalla desde estas rooms.
-        # (diagnóstico 2026-10-03, ver issue #1)
         shield_rooms = []
         char_max_hp: dict[int, float] = {}
         char_base_max_hp: dict[int, float] = {}
@@ -482,10 +380,6 @@ async def get_ship_info(req: SessionRequest):
             room_names = catalog.get("room_designs", {})
             room_types = catalog.get("room_types", {})
             room_stats = catalog.get("room_stats", {})
-            # max HP por personaje: interpolación del catálogo
-            # (PSCharacter.GetStatForLevel desensamblado, ver designs.stat_for_level)
-            # + bonus de gym: HpImprovement del XML de la nave aplicado como
-            # round(base)*(100+g)//100 (GetMaxHPForLevel RVA 0x3853E20, issue #7)
             char_stats = catalog.get("character_stats", {})
             for c in ship.characters:
                 cs = char_stats.get(c.character_design_id)
@@ -521,19 +415,11 @@ async def get_ship_info(req: SessionRequest):
                         "max_system_power": stats.get("max_system_power", ""),
                         "capacity": stats.get("capacity", ""),
                     })
-            # Escudo máximo del hangar: PSShip.get_MaxShield (RVA 0x38CABC0)
-            # desensamblado = Σ Capacity(roomDesign de cada sala RoomType==Shield)
-            # × 100.0. Es el tope de la barra de escudo del juego
-            # (MainSceneUIManager.UpdateStatusPanel RVA 0x3591E30: la muestra si
-            # MaxShield>0, la oculta si <=0). El XML siempre reporta Shield=0
-            # (estado de batalla, ver issue #1); este es su equivalente de
-            # hangar (issue #8).
             shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
             capacity_sum = sum(
                 _capacity_as_int(r["capacity"]) for r in shield_rooms
             )
             max_shield = capacity_sum * 100
-            # info extendida de habitaciones: nombre, tipo y nivel del catálogo
             rooms_info = {}
             for r in ship.rooms:
                 stats = room_stats.get(r.room_design_id, {})
@@ -548,8 +434,6 @@ async def get_ship_info(req: SessionRequest):
         except Exception as exc:
             logger.warning("[ship/info] join de shield rooms falló: %r", exc)
         rooms_info = locals().get("rooms_info", {})
-        # shield_rooms/max_shield solo existen si el join del catálogo no
-        # falló; con 0 salas de escudo el máximo es 0 (el juego oculta la barra)
         shield_rooms = locals().get("shield_rooms", [])
         max_shield = locals().get("max_shield", 0)
         return {
@@ -642,11 +526,9 @@ async def get_ship_info(req: SessionRequest):
         raise HTTPException(status_code=500, detail=f"Error interno: {e}")
 
 
-# --- Game: consultas y acciones para JUGAR ---------------------------------- #
 
 @app.post("/game/tasks")
 async def game_tasks(req: SessionRequest):
-    """Misiones/tareas diarias del usuario."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -665,7 +547,6 @@ async def game_tasks(req: SessionRequest):
 
 @app.post("/game/researches")
 async def game_researches(req: SessionRequest):
-    """Investigaciones en curso del usuario."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -683,7 +564,6 @@ async def game_researches(req: SessionRequest):
 
 @app.post("/game/star-systems")
 async def game_star_systems(req: SessionRequest):
-    """Sistemas estelares visitados por el usuario."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -706,7 +586,6 @@ class CollectResourcesRequest(BaseModel):
 
 @app.post("/game/collect-resources")
 async def game_collect_resources(req: CollectResourcesRequest):
-    """Recolecta minerales de una habitación de la nave."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -725,7 +604,6 @@ async def game_collect_resources(req: CollectResourcesRequest):
 
 @app.post("/game/collect-daily-reward")
 async def game_collect_daily_reward(req: SessionRequest):
-    """Reclama la recompensa diaria."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -740,7 +618,6 @@ async def game_collect_daily_reward(req: SessionRequest):
 
 @app.post("/game/heartbeat")
 async def game_heartbeat(req: SessionRequest):
-    """Envía un heartbeat manual (marca la cuenta Online ahora mismo)."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
@@ -755,12 +632,10 @@ async def game_heartbeat(req: SessionRequest):
 
 @app.post("/game/designs")
 async def game_designs(req: SessionRequest):
-    """Catálogo de diseños: {coleccion: {id: nombre}} (cacheado en el proceso)."""
     login = _require_session(req.session_token)
     http = PssHttpClient()
     try:
         catalog = await get_design_catalog(http, login.access_token)
-        # serializar a {coleccion: {"id": nombre}} (JSON necesita keys str)
         return {"success": True, "designs": {
             coll: {str(k): v for k, v in mapping.items()}
             for coll, mapping in catalog.items()
