@@ -49,6 +49,12 @@ def _ship_with_character(character, rooms=None):
     )
 
 
+def _ship_with_characters(characters, rooms=None):
+    ship = _ship_with_character(characters[0], rooms)
+    ship.characters = characters
+    return ship
+
+
 def _character(hp_improvement=0):
     return SimpleNamespace(
         character_id=100,
@@ -90,9 +96,9 @@ def test_base_max_hp_conserva_el_base_antes_del_bonus(monkeypatch):
     catalog = {
         "character_stats": {
             10: {
-                "hp": "6",
-                "final_hp": "6.4",
-                "max_level": "40",
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
                 "progression": "Linear",
             }
         },
@@ -150,9 +156,9 @@ def test_max_hp_sin_gym_no_trunca_el_base(monkeypatch):
     catalog = {
         "character_stats": {
             10: {
-                "hp": "6",
-                "final_hp": "6.4",
-                "max_level": "40",
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
                 "progression": "Linear",
             }
         },
@@ -197,9 +203,9 @@ def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
     catalog = {
         "character_stats": {
             10: {
-                "hp": "6",
-                "final_hp": "6.4",
-                "max_level": "40",
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
                 "progression": "Linear",
             }
         },
@@ -226,6 +232,56 @@ def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
     assert enriched["max_hp"] == 7
     assert enriched["base_max_hp"] == 6.3
     assert enriched["hp_gym_bonus"] == 20
+
+
+def test_character_stats_invalidos_no_tumban_el_join(monkeypatch, caplog):
+    valid = _character(20)
+    broken = _character()
+    broken.character_id = 200
+    broken.character_design_id = 11
+    broken.max_hp = 123
+    rooms = [
+        SimpleNamespace(
+            room_id=1,
+            room_design_id=1,
+            room_status="Activate",
+            assigned_power=0,
+            system_power=0,
+            current_capacity=0,
+            characters=[],
+        )
+    ]
+    catalog = {
+        "character_stats": {
+            10: {
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
+                "progression": "Linear",
+            },
+            11: {
+                "hp": None,
+                "final_hp": None,
+                "max_level": 40,
+                "progression": "Linear",
+            },
+        },
+        "room_designs": {1: "Capacitor"},
+        "room_types": {1: "Shield"},
+        "room_stats": {1: {"type": "Shield", "capacity": "3"}},
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_characters([valid, broken], rooms), catalog
+    )
+
+    assert result["characters"][0]["max_hp"] == 7
+    assert result["characters"][0]["base_max_hp"] == 6.3
+    assert result["characters"][1]["max_hp"] == 123
+    assert result["characters"][1]["base_max_hp"] is None
+    assert result["shield_info"]["max_shield"] == 300
+    assert result["rooms"][0]["name"] == "Capacitor"
+    assert "CharacterDesign 11" in caplog.text
 
 
 def test_capacity_as_int_degrada_los_valores_no_utiles():

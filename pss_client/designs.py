@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import gzip
 import logging
+import math
 import xml.etree.ElementTree as ET
 
 from .transport import PssHttpClient
@@ -106,6 +107,38 @@ def _collect(root: ET.Element, tag: str, id_attr: str,
     return out
 
 
+def _as_finite_float(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _as_level(value, default: int) -> int:
+    number = _as_finite_float(value)
+    if number is None or number < 1:
+        return default
+    return int(number)
+
+
+def _character_stats(root: ET.Element) -> dict[int, dict]:
+    stats: dict[int, dict] = {}
+    for cd in root.findall(".//CharacterDesign"):
+        try:
+            design_id = int(cd.attrib.get("CharacterDesignId", ""))
+        except ValueError:
+            continue
+        stats[design_id] = {
+            "name": cd.attrib.get("CharacterDesignName", ""),
+            "hp": _as_finite_float(cd.attrib.get("Hp")),
+            "final_hp": _as_finite_float(cd.attrib.get("FinalHp")),
+            "max_level": _as_level(cd.attrib.get("MaxCharacterLevel"), 40),
+            "progression": cd.attrib.get("ProgressionType", "Linear"),
+        }
+    return stats
+
+
 async def get_design_catalog(http: PssHttpClient, access_token: str) -> dict[str, dict[int, str]]:
     """Devuelve {coleccion: {id: nombre}} con caché por proceso.
 
@@ -142,16 +175,7 @@ async def get_design_catalog(http: PssHttpClient, access_token: str) -> dict[str
                                   ("RoomName",)),
         # stats por CharacterDesign para derivar max HP por nivel
         # (fórmula del juego: GetStatForLevel RVA 0x3853B30 — ver módulo ship):
-        "character_stats": {
-            int(cd.attrib.get("CharacterDesignId", 0)): {
-                "name": cd.attrib.get("CharacterDesignName", ""),
-                "hp": cd.attrib.get("Hp", "0"),
-                "final_hp": cd.attrib.get("FinalHp", "0"),
-                "max_level": cd.attrib.get("MaxCharacterLevel", "40"),
-                "progression": cd.attrib.get("ProgressionType", "Linear"),
-            }
-            for cd in static_root.findall(".//CharacterDesign")
-        },
+        "character_stats": _character_stats(static_root),
         # atributos extra de RoomDesign para joins del dashboard:
         # tipo (Shield, Reactor, ...) y stats
         "room_types": _collect(static_root, "RoomDesign", "RoomDesignId",

@@ -491,11 +491,20 @@ async def get_ship_info(req: SessionRequest):
                 cs = char_stats.get(c.character_design_id)
                 if not cs:
                     continue
+                basic = cs.get("hp")
+                final = cs.get("final_hp")
+                if basic is None or final is None:
+                    logger.warning(
+                        "[ship/info] CharacterDesign %s sin Hp/FinalHp utilizables; "
+                        "se conserva el max_hp del XML",
+                        c.character_design_id,
+                    )
+                    continue
                 base = stat_for_level(
                     level=c.level,
-                    basic=float(cs.get("hp", 0)),
-                    final=float(cs.get("final_hp", 0)),
-                    max_level=int(cs.get("max_level", 40) or 40),
+                    basic=basic,
+                    final=final,
+                    max_level=cs.get("max_level") or 40,
                     progression=cs.get("progression", "Linear"),
                 )
                 char_base_max_hp[c.character_id] = round(base, 1)
