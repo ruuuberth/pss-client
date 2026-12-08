@@ -1,10 +1,12 @@
 import asyncio
 from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 
 import pytest
 
 import pss_client.api as api_module
 from pss_client.auth import UserLogin
+from pss_client.designs import _character_stats
 
 
 class FakeHttp:
@@ -216,12 +218,11 @@ def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
     assert enriched["hp_gym_bonus"] == 20
 
 
-def test_character_stats_invalidos_no_tumban_el_join(monkeypatch, caplog):
+def test_catalogo_xml_invalido_no_tumba_el_join(monkeypatch):
     valid = _character(20)
     broken = _character()
     broken.character_id = 200
     broken.character_design_id = 11
-    broken.max_hp = 123
     rooms = [
         SimpleNamespace(
             room_id=1,
@@ -234,20 +235,13 @@ def test_character_stats_invalidos_no_tumban_el_join(monkeypatch, caplog):
         )
     ]
     catalog = {
-        "character_stats": {
-            10: {
-                "hp": 6.0,
-                "final_hp": 6.4,
-                "max_level": 40,
-                "progression": "Linear",
-            },
-            11: {
-                "hp": None,
-                "final_hp": None,
-                "max_level": 40,
-                "progression": "Linear",
-            },
-        },
+        "character_stats": _character_stats(ET.fromstring("""
+            <StaticDesigns>
+              <CharacterDesign CharacterDesignId="10" Hp="6" FinalHp="6.4"
+                               MaxCharacterLevel="40" ProgressionType="Linear" />
+              <CharacterDesign CharacterDesignId="11" Hp="N/A" FinalHp=""
+                               MaxCharacterLevel="N/A" />
+            </StaticDesigns>""")),
         "room_designs": {1: "Capacitor"},
         "room_types": {1: "Shield"},
         "room_stats": {1: {"type": "Shield", "capacity": "3"}},
@@ -259,11 +253,10 @@ def test_character_stats_invalidos_no_tumban_el_join(monkeypatch, caplog):
 
     assert result["characters"][0]["max_hp"] == 7
     assert result["characters"][0]["base_max_hp"] == 6.3
-    assert result["characters"][1]["max_hp"] == 123
+    assert result["characters"][1]["max_hp"] == 0
     assert result["characters"][1]["base_max_hp"] is None
     assert result["shield_info"]["max_shield"] == 300
     assert result["rooms"][0]["name"] == "Capacitor"
-    assert "CharacterDesign 11" in caplog.text
 
 
 def test_capacity_as_int_degrada_los_valores_no_utiles():

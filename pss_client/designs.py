@@ -89,25 +89,36 @@ def _as_finite_float(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _as_level(value, default: int) -> int:
+def _as_level(value) -> int | None:
     number = _as_finite_float(value)
     if number is None or number < 1:
-        return default
+        return None
     return int(number)
 
 
 def _character_stats(root: ET.Element) -> dict[int, dict]:
     stats: dict[int, dict] = {}
     for cd in root.findall(".//CharacterDesign"):
+        raw_id = cd.attrib.get("CharacterDesignId", "")
         try:
-            design_id = int(cd.attrib.get("CharacterDesignId", ""))
+            design_id = int(raw_id)
         except ValueError:
+            _log.warning(
+                "[designs] CharacterDesign con id no entero %r; se omite", raw_id)
+            continue
+        hp = _as_finite_float(cd.attrib.get("Hp"))
+        final_hp = _as_finite_float(cd.attrib.get("FinalHp"))
+        max_level = _as_level(cd.attrib.get("MaxCharacterLevel"))
+        if hp is None or final_hp is None or max_level is None:
+            _log.warning(
+                "[designs] CharacterDesign %s con Hp/FinalHp/MaxCharacterLevel "
+                "no utilizables; se omiten sus stats", design_id)
             continue
         stats[design_id] = {
             "name": cd.attrib.get("CharacterDesignName", ""),
-            "hp": _as_finite_float(cd.attrib.get("Hp")),
-            "final_hp": _as_finite_float(cd.attrib.get("FinalHp")),
-            "max_level": _as_level(cd.attrib.get("MaxCharacterLevel"), 40),
+            "hp": hp,
+            "final_hp": final_hp,
+            "max_level": max_level,
             "progression": cd.attrib.get("ProgressionType", "Linear"),
         }
     return stats

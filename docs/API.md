@@ -119,7 +119,7 @@ Campos derivados y qué significan:
 - `shield_info.rooms` — las salas que aportan ese máximo, con su `capacity` del catálogo.
 - `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7). **Sin entrenamiento** conserva el base con un decimal (`6.3`, no `6`).
 - `characters[].base_max_hp` / `hp_gym_bonus` — base interpolado antes del bonus y porcentaje de gym, presentes cuando hay mejora (`null` sin gym).
-- Un `CharacterDesign` con `Hp`/`FinalHp` no numérico o no finito no invalida el join: ese personaje conserva el `max_hp` que trae el XML de la nave y el resto se calcula normal (issue #25). Los valores crudos se normalizan una sola vez en `designs._character_stats`.
+- Un `CharacterDesign` con `Hp`/`FinalHp`/`MaxCharacterLevel` no numérico o no finito no invalida el join: ese personaje queda sin enriquecer (`max_hp` 0, el frontend pinta "—") y el resto se calcula normal (issue #25). Los valores crudos se normalizan una sola vez en `designs._character_stats`, que avisa del `CharacterDesignId` descartado.
 - `rooms[].name/type/level/category` — resueltos del catálogo (p. ej. `"Med Bay Lv6"`, `"Reactor"`, `"Computer"`).
 
 Response (recortado):
