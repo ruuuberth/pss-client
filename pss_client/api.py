@@ -390,6 +390,8 @@ async def get_ship_info(req: SessionRequest):
         await http.close()
 
         shield_rooms = []
+        max_shield = 0
+        rooms_info = {}
         char_max_hp: dict[int, float] = {}
         char_base_max_hp: dict[int, float] = {}
         try:
@@ -412,39 +414,40 @@ async def get_ship_info(req: SessionRequest):
                 )
                 char_base_max_hp[c.character_id] = round(base, 1)
                 char_max_hp[c.character_id] = max_hp_for(base, c.hp_improvement)
-            for r in ship.rooms:
-                if room_types.get(r.room_design_id) == "Shield":
-                    stats = room_stats.get(r.room_design_id, {})
-                    shield_rooms.append({
-                        "room_id": r.room_id,
-                        "room_design_id": r.room_design_id,
+            try:
+                for r in ship.rooms:
+                    if room_types.get(r.room_design_id) == "Shield":
+                        stats = room_stats.get(r.room_design_id, {}) or {}
+                        shield_rooms.append({
+                            "room_id": r.room_id,
+                            "room_design_id": r.room_design_id,
+                            "name": room_names.get(r.room_design_id,
+                                                   f"RoomDesign {r.room_design_id}"),
+                            "status": r.room_status,
+                            "max_system_power": stats.get("max_system_power", ""),
+                            "capacity": stats.get("capacity", ""),
+                        })
+                shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
+                capacity_sum = sum(
+                    _capacity_as_int(r["capacity"]) for r in shield_rooms
+                )
+                max_shield = capacity_sum * 100
+                rooms_info = {}
+                for r in ship.rooms:
+                    stats = room_stats.get(r.room_design_id, {}) or {}
+                    rooms_info[r.room_id] = {
                         "name": room_names.get(r.room_design_id,
                                                f"RoomDesign {r.room_design_id}"),
-                        "status": r.room_status,
-                        "max_system_power": stats.get("max_system_power", ""),
-                        "capacity": stats.get("capacity", ""),
-                    })
-            shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
-            capacity_sum = sum(
-                _capacity_as_int(r["capacity"]) for r in shield_rooms
-            )
-            max_shield = capacity_sum * 100
-            rooms_info = {}
-            for r in ship.rooms:
-                stats = room_stats.get(r.room_design_id, {})
-                rooms_info[r.room_id] = {
-                    "name": room_names.get(r.room_design_id,
-                                          f"RoomDesign {r.room_design_id}"),
-                    "type": stats.get("type", room_types.get(r.room_design_id, "")),
-                    "level": stats.get("level", ""),
-                    "category": stats.get("category", ""),
-                }
+                        "type": stats.get("type", room_types.get(r.room_design_id, "")),
+                        "level": stats.get("level", ""),
+                        "category": stats.get("category", ""),
+                    }
+            except Exception as exc:
+                logger.warning("[ship/info] join de salas falló: %r", exc)
+                shield_rooms, max_shield = [], 0
             await dhttp.close()
         except Exception as exc:
-            logger.warning("[ship/info] join de shield rooms falló: %r", exc)
-        rooms_info = locals().get("rooms_info", {})
-        shield_rooms = locals().get("shield_rooms", [])
-        max_shield = locals().get("max_shield", 0)
+            logger.warning("[ship/info] catálogo de diseños no disponible: %r", exc)
         return {
             "success": True,
             "shield_info": {

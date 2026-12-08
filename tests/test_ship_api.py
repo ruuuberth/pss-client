@@ -268,3 +268,32 @@ def test_capacity_as_int_degrada_los_valores_no_utiles():
     assert api_module._capacity_as_int(None) == 0
     assert api_module._capacity_as_int("3") == 3
     assert api_module._capacity_as_int("2.5") == 2
+
+
+
+
+def test_rooms_info_sobrevive_a_un_join_de_salas_roto(monkeypatch):
+    rooms = [
+        SimpleNamespace(
+            room_id=1,
+            room_design_id=1,
+            room_status="Activate",
+            assigned_power=0,
+            system_power=0,
+            current_capacity=0,
+            characters=[],
+        )
+    ]
+    catalog = {
+        "character_stats": {},
+        "room_designs": {1: "Capacitor"},
+        "room_types": {1: "Shield"},
+        "room_stats": {1: None},
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_character(_character(), rooms), catalog
+    )
+
+    assert result["shield_info"]["max_shield"] == 0
+    assert result["rooms"][0]["name"] == "Capacitor"
