@@ -153,6 +153,8 @@ class PssGameService:
         return {"success": True, "raw": resp.raw[:500]}
 
     async def send_heartbeat(self, access_token: str) -> dict:
+        if not isinstance(access_token, str) or len(access_token) < 4:
+            raise ValueError("access_token demasiado corto para calcular el checksum del heartbeat")
         now = datetime.now(timezone.utc)
         cdt = now.strftime("%Y-%m-%dT%H:%M:%S")
         cs_password = ord(access_token[0]) + ord(access_token[1]) + ord(access_token[3])

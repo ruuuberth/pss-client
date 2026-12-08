@@ -406,3 +406,37 @@ async def test_saved_at_corrupto_no_renueva_proactivamente(logged_in, server):
         json.dump({EMAIL: entry}, f)
     assert pss_api._access_token_age_seconds(server.sessions[session_token]) is None
     assert await pss_api._refresh_session_token(session_token) is True
+
+
+
+@_async_test
+async def test_renovaciones_concurrentes_canjearon_una_sola_vez(
+        logged_in, server, fake_api, monkeypatch):
+    session_token = logged_in["session_token"]
+
+    # el canje real tarda (red): sin un punto de suspensión los refresher
+    # corren en orden y nunca se intercalan, con lo que el test no probaría
+    # nada. Este retardo fuerza la condición de carrera original.
+    original = pss_auth.PssHttpClient.request
+
+    async def con_retraso(self, path, method="POST", json_body=None,
+                          response_root_tag=None, **params):
+        if path == "UserService/DeviceLogin17" and params.get("RefreshToken"):
+            await asyncio.sleep(0)
+        return await original(self, path, method=method, json_body=json_body,
+                              response_root_tag=response_root_tag, **params)
+
+    monkeypatch.setattr(pss_auth.PssHttpClient, "request", con_retraso)
+
+    canjes_previos = sum(fake_api.refresh_redemptions.values())
+    results = await asyncio.gather(
+        pss_api._refresh_session_token(session_token),
+        pss_api._refresh_session_token(session_token),
+        pss_api._refresh_session_token(session_token),
+    )
+
+    assert all(r is True for r in results)
+    assert sum(fake_api.refresh_redemptions.values()) - canjes_previos == 1, (
+        "el refreshToken solo debe canjearse una vez: canjearlo dos veces "
+        "invalidaría el primer accessToken emitido")
+    assert server.sessions[session_token].access_token == "at_7000_2"

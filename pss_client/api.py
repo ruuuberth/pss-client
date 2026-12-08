@@ -53,6 +53,7 @@ async def health():
 
 active_sessions: dict[str, UserLogin] = {}
 _heartbeat_tasks: dict[str, asyncio.Task] = {}
+_session_refresh_locks: dict[str, asyncio.Lock] = {}
 
 
 def _immunity_info(immunity_date: Optional[str]) -> dict:
@@ -95,34 +96,49 @@ async def _on_startup() -> None:
         logger.info("[startup] heartbeat reactivado para %d sesión(es)", n)
 
 
+def _refresh_lock(session_token: str) -> asyncio.Lock:
+    lock = _session_refresh_locks.get(session_token)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_refresh_locks[session_token] = lock
+    return lock
+
+
 async def _refresh_session_token(session_token: str) -> bool:
     login = active_sessions.get(session_token)
     if not login:
         return False
+    token_al_entrar = login.access_token
     from pss_client.auth import PssAuth, _email_for_user, _load_tokens, _save_token
-    email = _email_for_user(login.user_id)
-    if not email:
-        logger.warning("[refresh] sin refreshToken persistido para user %s", login.user_id)
-        return False
-    entry = _load_tokens().get(email) or {}
-    refresh = entry.get("refresh_token") or ""
-    if not refresh:
-        return False
-    auth = PssAuth()
-    try:
-        new_login = await auth.refresh_access_token(
-            entry.get("device_key") or "", refresh)
-        if new_login and new_login.user_id == login.user_id:
-            login.access_token = new_login.access_token
-            _save_token(email, entry.get("device_key") or "", refresh,
-                        new_login.user_id, access_token=new_login.access_token)
-            logger.info("[refresh] accessToken renovado para user %s", login.user_id)
+    async with _refresh_lock(session_token):
+        login = active_sessions.get(session_token)
+        if not login:
+            return False
+        if login.access_token != token_al_entrar:
             return True
-        logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
-    except Exception as exc:
-        logger.warning("[refresh] fallo renovando token de user %s: %r", login.user_id, exc)
-    finally:
-        await auth.close()
+        email = _email_for_user(login.user_id)
+        if not email:
+            logger.warning("[refresh] sin refreshToken persistido para user %s", login.user_id)
+            return False
+        entry = _load_tokens().get(email) or {}
+        refresh = entry.get("refresh_token") or ""
+        if not refresh:
+            return False
+        auth = PssAuth()
+        try:
+            new_login = await auth.refresh_access_token(
+                entry.get("device_key") or "", refresh)
+            if new_login and new_login.user_id == login.user_id:
+                login.access_token = new_login.access_token
+                _save_token(email, entry.get("device_key") or "", refresh,
+                            new_login.user_id, access_token=new_login.access_token)
+                logger.info("[refresh] accessToken renovado para user %s", login.user_id)
+                return True
+            logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
+        except Exception as exc:
+            logger.warning("[refresh] fallo renovando token de user %s: %r", login.user_id, exc)
+        finally:
+            await auth.close()
     return False
 
 
@@ -184,6 +200,7 @@ async def _heartbeat_loop(session_token: str, interval: int = 60):
                 await http.close()
     finally:
         _heartbeat_tasks.pop(session_token, None)
+        _session_refresh_locks.pop(session_token, None)
         logger.info("[heartbeat] detenido para session %s…", session_token[:20])
 
 
@@ -271,6 +288,7 @@ async def logout(req: SessionRequest):
     task = _heartbeat_tasks.pop(req.session_token, None)
     if task is not None:
         task.cancel()
+    _session_refresh_locks.pop(req.session_token, None)
     if login is not None:
         from pss_client.auth import _email_for_user, _invalidate_session
         email = _email_for_user(login.user_id)
