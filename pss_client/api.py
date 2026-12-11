@@ -105,8 +105,11 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
 
 
 async def _refresh_session_token(session_token: str) -> bool:
-    login = active_sessions.get(session_token)
-    token_al_entrar = login.access_token if login else ""
+    # Snapshot tomado ANTES de lock: sirve solo para detectar que otro
+    # refresher ya renovó este token mientras esperábamos. La sesión se lee
+    # SIEMPRE dentro del lock, que es la lectura autoritativa.
+    antes = active_sessions.get(session_token)
+    token_al_entrar = antes.access_token if antes else ""
     from pss_client.auth import PssAuth, _email_for_user, _load_tokens, _save_token
     async with _refresh_lock(session_token):
         login = active_sessions.get(session_token)
