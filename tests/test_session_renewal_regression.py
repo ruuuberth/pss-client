@@ -149,9 +149,9 @@ class FakeServer:
         self.tokens_file = tokens_file
         self.sessions = pss_api.active_sessions
 
-    def restart(self) -> int:
+    async def restart(self) -> int:
         pss_api.active_sessions.clear()
-        return pss_api._restore_sessions()
+        return await pss_api._restore_sessions()
 
 
 @pytest.fixture
@@ -235,7 +235,7 @@ async def test_reinicio_del_server_tras_renovacion(logged_in, server):
 
     assert await pss_api._refresh_session_token(browser_session_token) is True
 
-    assert server.restart() == 1
+    assert await server.restart() == 1
 
     login = server.sessions.get(browser_session_token)
     assert login is not None, (
@@ -255,7 +255,7 @@ async def test_dos_renovaciones_y_reinicio(logged_in, server):
     assert await pss_api._refresh_session_token(session_token) is True
     assert server.sessions[session_token].access_token == "at_7000_3"
 
-    server.restart()
+    await server.restart()
     login = server.sessions.get(session_token)
     assert login is not None
     assert login.access_token == "at_7000_3"
@@ -266,15 +266,15 @@ async def test_dos_renovaciones_y_reinicio(logged_in, server):
 @_async_test
 async def test_restore_sessions_es_idempotente(logged_in, server):
     session_token = logged_in["session_token"]
-    assert server.restart() == 1
-    assert server.restart() == 1
+    assert await server.restart() == 1
+    assert await server.restart() == 1
     assert list(server.sessions) == [session_token]
 
 
 @_async_test
 async def test_sin_renovacion_previa_el_reinicio_tambien_mantiene_sesion(logged_in, server):
     session_token = logged_in["session_token"]
-    server.restart()
+    await server.restart()
     login = server.sessions.get(session_token)
     assert login is not None
     assert login.access_token == "at_7000_1"
@@ -300,7 +300,7 @@ async def test_refresh_expirado_hace_fallar_user_me_con_401(logged_in, fake_api,
 
     fake_api.expire_access_token(logged_in["access_token"])
     fake_api.expire_all_refresh_tokens()
-    server.restart()
+    await server.restart()
 
     assert await pss_api._refresh_session_token(session_token) is False
     with pytest.raises(pss_api.HTTPException) as excinfo:
@@ -372,7 +372,7 @@ async def test_logout_invalida_la_sesion_tras_reinicio(logged_in, server):
     entry = pss_auth._load_tokens()[EMAIL]
     assert "session_token" not in entry
     assert "access_token" not in entry
-    assert server.restart() == 0
+    assert await server.restart() == 0
     assert session_token not in server.sessions
     with pytest.raises(pss_api.HTTPException) as excinfo:
         pss_api._require_session(session_token)
@@ -454,3 +454,62 @@ async def test_lock_huerfano_se_libera_cuando_la_sesion_ya_no_existe(logged_in, 
     assert await pss_api._refresh_session_token(session_token) is False
     assert pss_api._session_refresh_locks == {}, (
         "un lock de una sesión inexistente no debe quedarse en el dict")
+
+
+@_async_test
+async def test_circuito_breaker_descarta_sesion_despues_de_tres_fallas(
+        logged_in, fake_api, server):
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()  # el refresh es rechazado por el servidor
+
+    for _ in range(3):
+        assert await pss_api._refresh_session_token(session_token) is False
+
+    # tras 3 fallos consecutivos: sesión descartada y refresh limpiado del archivo
+    assert session_token not in pss_api.active_sessions
+    assert session_token not in pss_api._heartbeat_tasks
+    entry = pss_auth._load_tokens()[EMAIL]
+    assert "refresh_token" not in entry
+    assert "session_token" not in entry
+    # un intento más no resucita nada (sesión ya no existe)
+    assert await pss_api._refresh_session_token(session_token) is False
+
+
+@_async_test
+async def test_restore_valida_token_y_descarta_si_no_se_renueva(
+        fake_api, server):
+    fake_api.register_account(EMAIL, PASSWORD)
+    out = await pss_api.login(pss_api.LoginRequest(email=EMAIL, password=PASSWORD))
+    session_token = out["session_token"]
+    entry = pss_auth._load_tokens()[EMAIL]
+
+    # accessToken muerto y refresh sin redenciones: ni valida ni renueva
+    fake_api.expire_access_token(entry["access_token"])
+    fake_api.expire_all_refresh_tokens()
+
+    assert await server.restart() == 0
+    assert session_token not in pss_api.active_sessions
+    entry = pss_auth._load_tokens()[EMAIL]
+    assert "refresh_token" not in entry
+
+
+@_async_test
+async def test_restore_renueva_access_token_muerto_al_arrancar(
+        logged_in, fake_api, server):
+    session_token = logged_in["session_token"]
+    entry = pss_auth._load_tokens()[EMAIL]
+    fake_api.expire_access_token(entry["access_token"])  # el refresh sigue vivo
+
+    assert await server.restart() == 1
+    assert session_token in pss_api.active_sessions
+    assert pss_api.active_sessions[session_token].access_token == "at_7000_2"
+
+
+@_async_test
+async def test_restore_error_no_autorizacion_mantiene_sesion(
+        logged_in, fake_api, server):
+    session_token = logged_in["session_token"]
+    fake_api.get_current_user_error = "upstream timeout"  # error de transporte, no de auth
+
+    assert await server.restart() == 1
+    assert session_token in pss_api.active_sessions

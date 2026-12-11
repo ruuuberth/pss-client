@@ -54,6 +54,8 @@ async def health():
 active_sessions: dict[str, UserLogin] = {}
 _heartbeat_tasks: dict[str, asyncio.Task] = {}
 _session_refresh_locks: dict[str, asyncio.Lock] = {}
+_refresh_fails: dict[str, int] = {}
+CIRCUIT_REFRESH_MAX = 3
 
 
 def _immunity_info(immunity_date: Optional[str]) -> dict:
@@ -69,19 +71,51 @@ def _immunity_info(immunity_date: Optional[str]) -> dict:
     return {"active": active, "until": immunity_date, "raw": immunity_date}
 
 
-def _restore_sessions() -> int:
+async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
+    # Valida barato el token restaurado con GetCurrentUser antes de revivir la sesión.
+    # errorMessage de autorización -> el accessToken está muerto: intentar renovar;
+    # cualquier otro error de transporte -> se conserva la sesión y el heartbeat
+    # la renueva reactivamente al primer ciclo.
+    http = PssHttpClient()
+    try:
+        try:
+            await http.request(
+                "UserService/GetCurrentUser",
+                method="GET",
+                response_root_tag="GetCurrentUser",
+                accessToken=access_token,
+            )
+        except PssApiError as exc:
+            if "authorize access token" not in str(exc).lower():
+                # error no-de-autorización: conserva la sesión (heartbeat reintenta)
+                return True
+            return await _refresh_session_token(session_token)
+        return True
+    finally:
+        await http.close()
+
+
+async def _restore_sessions() -> int:
     from pss_client.auth import _load_tokens
     restored = 0
     for email, t in _load_tokens().items():
         at = t.get("access_token") or ""
         uid = int(t.get("user_id") or 0)
         session_token = t.get("session_token") or ""
-        if at and uid and session_token:
-            active_sessions[session_token] = UserLogin(
-                access_token=at, user_id=uid,
-                previous_last_login_date=None, raw={})
+        if not (at and uid and session_token):
+            continue
+        # Se registra para que _refresh_session_token (que lee la sesión dentro
+        # del lock) pueda renovar si el accessToken restaurado ya murió.
+        active_sessions[session_token] = UserLogin(
+            access_token=at, user_id=uid,
+            previous_last_login_date=None, raw={})
+        if await _validar_sesion_restaurada(at, session_token, uid):
             restored += 1
-            logger.info("[startup] sesión restaurada user=%s (%s…)", uid, session_token[:24])
+            logger.info("[startup] sesión restaurada y validada user=%s (%s…)", uid, session_token[:24])
+        else:
+            active_sessions.pop(session_token, None)
+            _descartar_refresh_restaurado(uid)
+            logger.warning("[startup] sesión descartada al arrancar user=%s (token no renovable)", uid)
     if restored:
         logger.info("[startup] %d sesión(es) restaurada(s) al arrancar", restored)
     return restored
@@ -89,7 +123,7 @@ def _restore_sessions() -> int:
 
 @app.on_event("startup")
 async def _on_startup() -> None:
-    n = _restore_sessions()
+    n = await _restore_sessions()
     for token in list(active_sessions):
         _start_heartbeat(token)
     if n:
@@ -102,6 +136,46 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _session_refresh_locks[session_token] = lock
     return lock
+
+
+def _abrir_circuito_refresh(session_token: str, user_id: int) -> None:
+    # Circuit-breaker: tras N fallos consecutivos de renovación, se considera
+    # el refresh podrido. Se elimina la sesión en activo y su refresh del
+    # archivo de tokens para romper el loop infinito de warnings; solo el
+    # login de email+password recupera la cuenta.
+    active_sessions.pop(session_token, None)
+    task = _heartbeat_tasks.pop(session_token, None)
+    if task is not None:
+        task.cancel()
+    _session_refresh_locks.pop(session_token, None)
+    _refresh_fails.pop(session_token, None)
+    from pss_client.auth import _email_for_user, _load_tokens, _write_tokens
+    email = _email_for_user(user_id) or ""
+    if email:
+        tokens = _load_tokens()
+        entry = tokens.get(email) or {}
+        entry.pop("session_token", None)
+        entry.pop("access_token", None)
+        entry.pop("refresh_token", None)
+        _write_tokens(tokens)
+        logger.warning("[refresh] CIRCUIT-OPEN user %s: sesión descartada y refresh limpiado "
+                       "tras %d fallos consecutivos", user_id, CIRCUIT_REFRESH_MAX)
+
+
+def _descartar_refresh_restaurado(user_id: int) -> None:
+    # Restauración fallida: el accessToken no se renovó, así que el refresh no
+    # puede confiarse. Lo elimina para forzar re-login de email+password.
+    from pss_client.auth import _email_for_user, _load_tokens, _write_tokens
+    email = _email_for_user(user_id) or ""
+    if email:
+        tokens = _load_tokens()
+        entry = tokens.get(email) or {}
+        changed = False
+        for key in ("refresh_token", "access_token", "session_token"):
+            if entry.pop(key, None) is not None:
+                changed = True
+        if changed:
+            _write_tokens(tokens)
 
 
 async def _refresh_session_token(session_token: str) -> bool:
@@ -134,13 +208,18 @@ async def _refresh_session_token(session_token: str) -> bool:
                 login.access_token = new_login.access_token
                 _save_token(email, entry.get("device_key") or "", refresh,
                             new_login.user_id, access_token=new_login.access_token)
-                logger.info("[refresh] accessToken renovado para user %s", login.user_id)
+                _refresh_fails.pop(session_token, None)
+                logger.info("[refresh] accessToken renovado para user %s (saved_at=%s)",
+                            login.user_id, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
                 return True
             logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
         except Exception as exc:
             logger.warning("[refresh] fallo renovando token de user %s: %r", login.user_id, exc)
         finally:
             await auth.close()
+    _refresh_fails[session_token] = _refresh_fails.get(session_token, 0) + 1
+    if _refresh_fails[session_token] >= CIRCUIT_REFRESH_MAX:
+        _abrir_circuito_refresh(session_token, login.user_id)
     return False
 
 
