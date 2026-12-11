@@ -440,3 +440,17 @@ async def test_renovaciones_concurrentes_canjearon_una_sola_vez(
         "el refreshToken solo debe canjearse una vez: canjearlo dos veces "
         "invalidaría el primer accessToken emitido")
     assert server.sessions[session_token].access_token == "at_7000_2"
+
+
+@_async_test
+async def test_lock_huerfano_se_libera_cuando_la_sesion_ya_no_existe(logged_in, server):
+    session_token = logged_in["session_token"]
+
+    assert await pss_api._refresh_session_token(session_token) is True
+    assert pss_api._session_refresh_locks != {}, "la sesión viva conserva su lock"
+
+    # sesión abandonada sin logout: al detectar que no existe se limpia el lock
+    pss_api.active_sessions.pop(session_token)
+    assert await pss_api._refresh_session_token(session_token) is False
+    assert pss_api._session_refresh_locks == {}, (
+        "un lock de una sesión inexistente no debe quedarse en el dict")

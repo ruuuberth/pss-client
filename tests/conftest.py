@@ -13,10 +13,14 @@ def _isolate_global_state(monkeypatch, tmp_path):
 
     sessions = dict(pss_api.active_sessions)
     tasks = dict(pss_api._heartbeat_tasks)
+    locks = dict(pss_api._session_refresh_locks)
     pss_api.active_sessions.clear()
     pss_api._heartbeat_tasks.clear()
+    pss_api._session_refresh_locks.clear()
     yield
     pss_api.active_sessions.clear()
     pss_api.active_sessions.update(sessions)
     pss_api._heartbeat_tasks.clear()
     pss_api._heartbeat_tasks.update(tasks)
+    pss_api._session_refresh_locks.clear()
+    pss_api._session_refresh_locks.update(locks)

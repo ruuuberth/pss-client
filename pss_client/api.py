@@ -106,13 +106,12 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
 
 async def _refresh_session_token(session_token: str) -> bool:
     login = active_sessions.get(session_token)
-    if not login:
-        return False
-    token_al_entrar = login.access_token
+    token_al_entrar = login.access_token if login else ""
     from pss_client.auth import PssAuth, _email_for_user, _load_tokens, _save_token
     async with _refresh_lock(session_token):
         login = active_sessions.get(session_token)
         if not login:
+            _session_refresh_locks.pop(session_token, None)
             return False
         if login.access_token != token_al_entrar:
             return True
