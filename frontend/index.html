@@ -38,7 +38,6 @@ html, body {
 }
 .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
 
-/* ---------- LOGIN ---------- */
 #loginView {
   min-height: 100vh;
   display: flex;
@@ -118,11 +117,9 @@ html, body {
 }
 .hidden { display: none !important; }
 
-/* ---------- DASHBOARD ---------- */
 #dashView { display: none; min-height: 100vh; }
 #dashView.active { display: block; }
 
-/* Sidebar */
 .layout { display: flex; min-height: 100vh; }
 .sidebar {
   width: 240px; flex-shrink: 0;
@@ -170,7 +167,6 @@ html, body {
 .user-chip .name { font-size: 13px; font-weight: 510; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .user-chip .email { font-size: 11px; color: var(--text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Main */
 .main { flex: 1; min-width: 0; padding: 32px 40px; max-width: 1200px; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between;
@@ -184,7 +180,6 @@ html, body {
 }
 .btn-ghost:hover { background: rgba(255,255,255,0.05); color: var(--text); }
 
-/* Stat cards */
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -201,7 +196,6 @@ html, body {
 .stat-card .value { font-size: 24px; font-weight: 510; letter-spacing: -0.24px; }
 .stat-card .unit { font-size: 12px; color: var(--text-4); margin-left: 4px; }
 
-/* Cards */
 .card {
   background: rgba(255,255,255,0.02);
   border: 1px solid var(--border);
@@ -217,7 +211,6 @@ html, body {
 .card-header .count { font-size: 12px; color: var(--text-4); }
 .card-body { padding: 6px 0; }
 
-/* Tables */
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th {
   text-align: left; padding: 8px 18px;
@@ -263,7 +256,6 @@ td.strong { color: var(--text); font-weight: 510; }
 </head>
 <body>
 
-<!-- ============ LOGIN ============ -->
 <div id="loginView">
   <div class="login-card">
     <div class="logo">◆</div>
@@ -284,7 +276,6 @@ td.strong { color: var(--text); font-weight: 510; }
   </div>
 </div>
 
-<!-- ============ DASHBOARD ============ -->
 <div id="dashView">
   <div class="layout">
     <aside class="sidebar">
@@ -325,7 +316,6 @@ td.strong { color: var(--text); font-weight: 510; }
         <button class="btn btn-ghost" onclick="doLogout()">Cerrar sesión</button>
       </div>
 
-      <!-- OVERVIEW -->
       <div class="page" id="page-overview">
         <div class="stats" id="ovStats">
           <div class="stat-card"><div class="loading"><div class="spinner"></div><br>Cargando datos de la cuenta…</div></div>
@@ -348,7 +338,6 @@ td.strong { color: var(--text); font-weight: 510; }
         </div>
       </div>
 
-      <!-- SHIP -->
       <div class="page hidden" id="page-ship">
         <div class="stats" id="shipStats">
           <div class="stat-card"><div class="loading"><div class="spinner"></div><br>Cargando nave…</div></div>
@@ -363,7 +352,6 @@ td.strong { color: var(--text); font-weight: 510; }
         </div>
       </div>
 
-      <!-- CREW -->
       <div class="page hidden" id="page-crew">
         <div class="card">
           <div class="card-header"><h3>Tripulación</h3><span class="count" id="crewCount"></span></div>
@@ -379,7 +367,6 @@ td.strong { color: var(--text); font-weight: 510; }
         </div>
       </div>
 
-      <!-- ROOMS -->
       <div class="page hidden" id="page-rooms">
         <div class="card">
           <div class="card-header"><h3>Habitaciones</h3><span class="count" id="roomCount"></span></div>
@@ -394,7 +381,6 @@ td.strong { color: var(--text); font-weight: 510; }
         </div>
       </div>
 
-      <!-- TASKS / MISIONES -->
       <div class="page hidden" id="page-tasks">
         <div class="card">
           <div class="card-header">
@@ -419,7 +405,7 @@ td.strong { color: var(--text); font-weight: 510; }
 let session = null;
 let shipData = null;
 let userData = null;
-let designNames = null;  // {room_designs: {id: nombre}, ...}
+let designNames = null;
 let sessionGeneration = 0;
 let immunityTimer = null;
 let shipResyncTimer = null;
@@ -435,7 +421,6 @@ async function api(endpoint, body) {
   });
   const data = await res.json();
   if (!res.ok) {
-    // detail puede ser dict {reason, message} o string (a veces JSON serializado)
     let detail = data.detail;
     if (typeof detail === 'string') {
       try { detail = JSON.parse(detail); } catch (e) {}
@@ -448,7 +433,6 @@ async function api(endpoint, body) {
   return data;
 }
 
-/* Resuelve un ID contra el catálogo de diseños; cachea en localStorage */
 async function loadDesigns() {
   if (designNames) return designNames;
   try {
@@ -475,7 +459,6 @@ function designName(coll, id) {
   return designNames[coll][String(id)] || null;
 }
 
-/* ---------- LOGIN ---------- */
 async function doLogin(ev) {
   ev.preventDefault();
   const email = $('email').value.trim();
@@ -511,7 +494,6 @@ async function doLogout() {
   $('password').value = '';
 }
 
-/* ---------- DASHBOARD ---------- */
 function enterDashboard(user) {
   sessionGeneration++;
   stopImmunityClock();
@@ -530,7 +512,7 @@ function setPage(name) {
   ['overview','ship','crew','rooms','tasks'].forEach(p => $('page-' + p).classList.toggle('hidden', p !== name));
   const titles = { overview: 'Resumen', ship: 'Nave', crew: 'Tripulación', rooms: 'Habitaciones', tasks: 'Misiones' };
   $('pageTitle').textContent = titles[name] || name;
-  if (name === 'tasks') loadTasks();  // lazy: misiones al entrar a la pestaña
+  if (name === 'tasks') loadTasks();
 }
 
 async function loadUser() {
@@ -602,8 +584,6 @@ function statusPill(status) {
   return `<span class="pill ${cls}">● ${status || 'Desconocido'}</span>`;
 }
 
-// El XML reporta Shield=0 fuera de batalla. El dato de hangar es MaxShield:
-// Σ Capacity de las salas Shield × 100 (PSShip.get_MaxShield, issue #8).
 function shieldRow() {
   const info = shipData?.shield_info;
   if (!info) return row('Escudo máximo', null);
@@ -723,7 +703,6 @@ function renderCrew() {
   }
   $('crewBody').innerHTML = chars.map(c => {
     const maxHp = c.max_hp;
-    // El desglose solo interpola valores numéricos normalizados por el backend.
     const gymDetail = c.hp_gym_bonus && c.base_max_hp != null
       ? `<br><span class="sub2">base ${c.base_max_hp} · +${c.hp_gym_bonus}% gym</span>`
       : '';
@@ -758,7 +737,6 @@ function renderRooms() {
     </tr>`).join('');
 }
 
-/* ---------- GAME: misiones y acciones ---------- */
 async function loadTasks() {
   if (!session) return;
   try {
@@ -800,7 +778,6 @@ function renderAll() {
   renderRooms();
 }
 
-/* ---------- INIT: sesión persistida ---------- */
 (async function init() {
   const saved = localStorage.getItem('pss_session');
   if (!saved) return;
@@ -811,8 +788,6 @@ function renderAll() {
     enterDashboard(userData);
   } catch (e) {
     localStorage.removeItem('pss_session');
-    // Aviso visible si la sesión expiró (issue #3): antes se limpiaba en
-    // silencio y el usuario no sabía por qué había perdido la sesión.
     if (e.detail?.reason === 'session_expired') {
       const errBox = $('loginError');
       errBox.textContent = e.detail.message || 'Sesión expirada, inicia sesión de nuevo';

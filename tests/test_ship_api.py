@@ -1,12 +1,12 @@
-"""Tests offline del enriquecimiento de /ship/info (sin red)."""
-
 import asyncio
 from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 
 import pytest
 
 import pss_client.api as api_module
 from pss_client.auth import UserLogin
+from pss_client.designs import _character_stats
 
 
 class FakeHttp:
@@ -47,6 +47,12 @@ def _ship_with_character(character, rooms=None):
         rooms=rooms or [],
         items=[],
     )
+
+
+def _ship_with_characters(characters, rooms=None):
+    ship = _ship_with_character(characters[0], rooms)
+    ship.characters = characters
+    return ship
 
 
 def _character(hp_improvement=0):
@@ -90,9 +96,9 @@ def test_base_max_hp_conserva_el_base_antes_del_bonus(monkeypatch):
     catalog = {
         "character_stats": {
             10: {
-                "hp": "6",
-                "final_hp": "6.4",
-                "max_level": "40",
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
                 "progression": "Linear",
             }
         },
@@ -142,17 +148,12 @@ def test_max_shield_suma_capacity_de_las_salas_shield(monkeypatch):
 
 
 def test_max_hp_sin_gym_no_trunca_el_base(monkeypatch):
-    """Sin HpImprovement el max HP conserva el base con 1 decimal (6.3, no 6).
-
-    El PR #21 aplicaba round(base) antes del bonus, así que los personajes
-    sin entrenamiento perdían el decimal en la UI de Tripulación.
-    """
     catalog = {
         "character_stats": {
             10: {
-                "hp": "6",
-                "final_hp": "6.4",
-                "max_level": "40",
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
                 "progression": "Linear",
             }
         },
@@ -167,7 +168,6 @@ def test_max_hp_sin_gym_no_trunca_el_base(monkeypatch):
 
     enriched = result["characters"][0]
     assert enriched["max_hp"] == 6.3
-    # sin gym el desglose no aplica: el base ya es el max_hp
     assert enriched["base_max_hp"] is None
     assert enriched["hp_gym_bonus"] is None
 
@@ -176,12 +176,6 @@ def test_max_hp_sin_gym_no_trunca_el_base(monkeypatch):
 def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
     monkeypatch, bad_value
 ):
-    """Una capacity no usable no degrada el resto del enriquecimiento.
-
-    int(float("N/A")) lanza ValueError e int(float("1e999")) lanza
-    OverflowError; si escapan al try del join, escudo y nombres de salas
-    caen a cero.
-    """
     rooms = [
         SimpleNamespace(
             room_id=room_id,
@@ -197,16 +191,15 @@ def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
     catalog = {
         "character_stats": {
             10: {
-                "hp": "6",
-                "final_hp": "6.4",
-                "max_level": "40",
+                "hp": 6.0,
+                "final_hp": 6.4,
+                "max_level": 40,
                 "progression": "Linear",
             }
         },
         "room_designs": {1: "Capacitor", 2: "Overcharger"},
         "room_types": {1: "Shield", 2: "Shield"},
         "room_stats": {
-            # sala 1: capacity basura; sala 2: válida
             1: {"type": "Shield", "capacity": bad_value},
             2: {"type": "Shield", "capacity": "3"},
         },
@@ -216,26 +209,91 @@ def test_capacity_no_valida_no_invalida_el_join_del_catalogo(
         monkeypatch, _ship_with_character(_character(20), rooms), catalog
     )
 
-    # el escudo máximo sigue calculándose con la sala sana
     assert result["shield_info"]["max_shield"] == 300
-    # los nombres de salas no se pierden
     assert result["rooms"][0]["name"] == "Capacitor"
     assert result["rooms"][0]["room_type"] == "Shield"
-    # el HP con gym tampoco se degrada
     enriched = result["characters"][0]
     assert enriched["max_hp"] == 7
     assert enriched["base_max_hp"] == 6.3
     assert enriched["hp_gym_bonus"] == 20
 
 
+def test_catalogo_xml_invalido_no_tumba_el_join(monkeypatch):
+    valid = _character(20)
+    broken = _character()
+    broken.character_id = 200
+    broken.character_design_id = 11
+    rooms = [
+        SimpleNamespace(
+            room_id=1,
+            room_design_id=1,
+            room_status="Activate",
+            assigned_power=0,
+            system_power=0,
+            current_capacity=0,
+            characters=[],
+        )
+    ]
+    catalog = {
+        "character_stats": _character_stats(ET.fromstring("""
+            <StaticDesigns>
+              <CharacterDesign CharacterDesignId="10" Hp="6" FinalHp="6.4"
+                               MaxCharacterLevel="40" ProgressionType="Linear" />
+              <CharacterDesign CharacterDesignId="11" Hp="N/A" FinalHp=""
+                               MaxCharacterLevel="N/A" />
+            </StaticDesigns>""")),
+        "room_designs": {1: "Capacitor"},
+        "room_types": {1: "Shield"},
+        "room_stats": {1: {"type": "Shield", "capacity": "3"}},
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_characters([valid, broken], rooms), catalog
+    )
+
+    assert result["characters"][0]["max_hp"] == 7
+    assert result["characters"][0]["base_max_hp"] == 6.3
+    assert result["characters"][1]["max_hp"] == 0
+    assert result["characters"][1]["base_max_hp"] is None
+    assert result["shield_info"]["max_shield"] == 300
+    assert result["rooms"][0]["name"] == "Capacitor"
+
+
 def test_capacity_as_int_degrada_los_valores_no_utiles():
-    """El helper degrada a 0 lo no convertible o no finito, y no lanza."""
     assert api_module._capacity_as_int("1e999") == 0
     assert api_module._capacity_as_int("inf") == 0
     assert api_module._capacity_as_int("nan") == 0
     assert api_module._capacity_as_int("N/A") == 0
     assert api_module._capacity_as_int("") == 0
     assert api_module._capacity_as_int(None) == 0
-    # los valores válidos se conservan
     assert api_module._capacity_as_int("3") == 3
     assert api_module._capacity_as_int("2.5") == 2
+
+
+
+
+def test_rooms_info_sobrevive_a_un_join_de_salas_roto(monkeypatch):
+    rooms = [
+        SimpleNamespace(
+            room_id=1,
+            room_design_id=1,
+            room_status="Activate",
+            assigned_power=0,
+            system_power=0,
+            current_capacity=0,
+            characters=[],
+        )
+    ]
+    catalog = {
+        "character_stats": {},
+        "room_designs": {1: "Capacitor"},
+        "room_types": {1: "Shield"},
+        "room_stats": {1: None},
+    }
+
+    result = _get_ship_info(
+        monkeypatch, _ship_with_character(_character(), rooms), catalog
+    )
+
+    assert result["shield_info"]["max_shield"] == 0
+    assert result["rooms"][0]["name"] == "Capacitor"
