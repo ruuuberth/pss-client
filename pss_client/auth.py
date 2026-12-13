@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -14,6 +15,11 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from .transport import PssApiError, PssHttpClient
 
 _log = logging.getLogger("pss_client.auth")
+
+# Serializa el load-mutar-write de tokens.json. Sin él, dos sesiones (dos
+# _heartbeat_loop, o un heartbeat y el circuit-breaker) leen el mismo archivo
+# y lo reescriben completo: el segundo pisa las claves del primero.
+_tokens_lock = asyncio.Lock()
 
 
 CHECKSUM_KEY: str = os.environ.get("PSS_CHECKSUM_KEY", "5343")
@@ -80,54 +86,57 @@ def _write_tokens(tokens: dict[str, dict]) -> None:
     os.chmod(TOKENS_FILE, 0o600)
 
 
-def _save_token(email: str, device_key: str, refresh_token: str,
-                user_id: int, access_token: str = "",
-                session_token: Optional[str] = None) -> None:
+async def _save_token(email: str, device_key: str, refresh_token: str,
+                      user_id: int, access_token: str = "",
+                      session_token: Optional[str] = None) -> None:
     email = email.strip().lower()
-    tokens = _load_tokens()
-    previous = tokens.get(email) or {}
-    entry = {
-        "device_key": device_key,
-        "refresh_token": refresh_token,
-        "user_id": user_id,
-        "saved_at": _to_pss_timestamp(_utc_now()),
-    }
-    if access_token:
-        entry["access_token"] = access_token
-    if session_token:
-        entry["session_token"] = session_token
-    elif (previous.get("session_token")
-          and int(previous.get("user_id") or 0) == user_id):
-        entry["session_token"] = previous["session_token"]
-    tokens[email] = entry
-    _write_tokens(tokens)
-    _log.info("[tokens] refreshToken persistido para %s", email)
+    async with _tokens_lock:
+        tokens = _load_tokens()
+        previous = tokens.get(email) or {}
+        entry = {
+            "device_key": device_key,
+            "refresh_token": refresh_token,
+            "user_id": user_id,
+            "saved_at": _to_pss_timestamp(_utc_now()),
+        }
+        if access_token:
+            entry["access_token"] = access_token
+        if session_token:
+            entry["session_token"] = session_token
+        elif (previous.get("session_token")
+              and int(previous.get("user_id") or 0) == user_id):
+            entry["session_token"] = previous["session_token"]
+        tokens[email] = entry
+        _write_tokens(tokens)
+        _log.info("[tokens] refreshToken persistido para %s", email)
 
 
-def _session_token_for(email: str, user_id: int) -> str:
+async def _session_token_for(email: str, user_id: int) -> str:
     email = email.strip().lower()
-    tokens = _load_tokens()
-    entry = tokens.get(email) or {}
-    token = entry.get("session_token") or ""
-    if token and int(entry.get("user_id") or 0) == user_id:
+    async with _tokens_lock:
+        tokens = _load_tokens()
+        entry = tokens.get(email) or {}
+        token = entry.get("session_token") or ""
+        if token and int(entry.get("user_id") or 0) == user_id:
+            return token
+        token = f"sess_{user_id}_{secrets.token_urlsafe(32)}"
+        entry["user_id"] = user_id
+        entry["session_token"] = token
+        tokens[email] = entry
+        _write_tokens(tokens)
         return token
-    token = f"sess_{user_id}_{secrets.token_urlsafe(32)}"
-    entry["user_id"] = user_id
-    entry["session_token"] = token
-    tokens[email] = entry
-    _write_tokens(tokens)
-    return token
 
 
-def _invalidate_session(email: str) -> None:
+async def _invalidate_session(email: str) -> None:
     email = email.strip().lower()
-    tokens = _load_tokens()
-    entry = tokens.get(email)
-    if not entry:
-        return
-    entry.pop("session_token", None)
-    entry.pop("access_token", None)
-    _write_tokens(tokens)
+    async with _tokens_lock:
+        tokens = _load_tokens()
+        entry = tokens.get(email)
+        if not entry:
+            return
+        entry.pop("session_token", None)
+        entry.pop("access_token", None)
+        _write_tokens(tokens)
 
 
 def _email_for_user(user_id: int) -> Optional[str]:
@@ -193,7 +202,7 @@ class PssAuth:
                 uid0 = int(step0.attrib.get("UserId", "0") or 0)
                 if at0 and uid0:
                     _log.info("[email-password-flow] paso0 LOGIN DIRECTO UserId=%s (refresh persistido)", uid0)
-                    _save_token(email, saved.get("device_key") or device_key,
+                    await _save_token(email, saved.get("device_key") or device_key,
                                 saved["refresh_token"], uid0, access_token=at0)
                     return UserLogin(
                         access_token=at0,
@@ -257,7 +266,7 @@ class PssAuth:
             _log.info("[email-password-flow] paso2 LOGIN OK UserId=%s (refresh=%s)",
                       user_id, bool(refresh))
             if refresh:
-                _save_token(email, device_key, refresh, user_id)
+                await _save_token(email, device_key, refresh, user_id)
         else:
             err = node.attrib.get("errorMessage") or "Authorize falló"
             _log.warning("[email-password-flow] paso2 FALLO errorMessage=%r errorCode=%r",
@@ -274,7 +283,7 @@ class PssAuth:
                 _log.info("[email-password-flow] paso3 DeviceLogin17(refresh) UserId=%s token=%s...",
                           uid3, at3[:8])
                 if at3 and uid3 == user_id:
-                    _save_token(email, device_key, refresh, user_id, access_token=at3)
+                    await _save_token(email, device_key, refresh, user_id, access_token=at3)
                     return UserLogin(
                         access_token=at3,
                         user_id=uid3,
@@ -287,7 +296,7 @@ class PssAuth:
 
         fallback_token = node.attrib.get("accessToken") or refresh
         if refresh:
-            _save_token(email, device_key, refresh, user_id, access_token=fallback_token)
+            await _save_token(email, device_key, refresh, user_id, access_token=fallback_token)
         return UserLogin(
             access_token=fallback_token,
             user_id=user_id,

@@ -83,6 +83,9 @@ def _immunity_info(immunity_date: Optional[str]) -> dict:
     return {"active": active, "until": immunity_date, "raw": immunity_date}
 
 
+RESTORE_VALIDATE_TIMEOUT = 5
+
+
 async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
     # Valida barato el token restaurado con GetCurrentUser antes de revivir la sesión.
     # errorMessage de autorización -> el accessToken está muerto: intentar renovar;
@@ -91,12 +94,22 @@ async def _validar_sesion_restaurada(access_token: str, session_token: str, uid:
     http = PssHttpClient()
     try:
         try:
-            await http.request(
-                "UserService/GetCurrentUser",
-                method="GET",
-                response_root_tag="GetCurrentUser",
-                accessToken=access_token,
+            await asyncio.wait_for(
+                http.request(
+                    "UserService/GetCurrentUser",
+                    method="GET",
+                    response_root_tag="GetCurrentUser",
+                    accessToken=access_token,
+                ),
+                timeout=RESTORE_VALIDATE_TIMEOUT,
             )
+        except asyncio.TimeoutError:
+            # Arranque sin respuesta de la API: no se descarta la sesión, para
+            # no perder una sesión viva solo por lentitud de red. El heartbeat
+            # la renueva reactivamente en cuanto entre.
+            logger.warning("[startup] validación de user %s agotó %ds — sesión conservada",
+                           uid, RESTORE_VALIDATE_TIMEOUT)
+            return True
         except PssApiError as exc:
             if "authorize access token" not in str(exc).lower():
                 # error no-de-autorización: conserva la sesión (heartbeat reintenta)
@@ -109,7 +122,7 @@ async def _validar_sesion_restaurada(access_token: str, session_token: str, uid:
 
 async def _restore_sessions() -> int:
     from pss_client.auth import _load_tokens
-    restored = 0
+    pendientes = []
     for email, t in _load_tokens().items():
         at = t.get("access_token") or ""
         uid = int(t.get("user_id") or 0)
@@ -121,7 +134,18 @@ async def _restore_sessions() -> int:
         active_sessions[session_token] = UserLogin(
             access_token=at, user_id=uid,
             previous_last_login_date=None, raw={})
-        if await _validar_sesion_restaurada(at, session_token, uid):
+        pendientes.append((session_token, at, uid))
+    if not pendientes:
+        return 0
+    # En paralelo: validar en serie multiplicaría el timeout por el número de
+    # sesiones y retrasaría el arranque del gateway.
+    resultados = await asyncio.gather(*(
+        _validar_sesion_restaurada(at, session_token, uid)
+        for session_token, at, uid in pendientes
+    ))
+    restored = 0
+    for (session_token, _at, uid), ok in zip(pendientes, resultados):
+        if ok:
             restored += 1
             logger.info("[startup] sesión restaurada y validada user=%s (%s…)", uid, session_token[:24])
         else:
@@ -209,7 +233,7 @@ async def _refresh_session_token(session_token: str) -> bool:
                 entry.get("device_key") or "", refresh)
             if new_login and new_login.user_id == login.user_id:
                 login.access_token = new_login.access_token
-                _save_token(email, entry.get("device_key") or "", refresh,
+                await _save_token(email, entry.get("device_key") or "", refresh,
                             new_login.user_id, access_token=new_login.access_token)
                 _refresh_fails.pop(session_token, None)
                 logger.info("[refresh] accessToken renovado para user %s (saved_at=%s)",
@@ -314,7 +338,7 @@ async def login(req: LoginRequest):
                 password=req.password,
             )
             from pss_client.auth import _session_token_for
-            session_token = _session_token_for(req.email, login.user_id)
+            session_token = await _session_token_for(req.email, login.user_id)
             active_sessions[session_token] = login
             _start_heartbeat(session_token)
             logger.info("[login] LOGIN OK user_id=%s session=%s (heartbeat ON)",
@@ -377,7 +401,7 @@ async def logout(req: SessionRequest):
         from pss_client.auth import _email_for_user, _invalidate_session
         email = _email_for_user(login.user_id)
         if email:
-            _invalidate_session(email)
+            await _invalidate_session(email)
         logger.info("[logout] sesión cerrada %s", req.session_token[:20])
     return {"success": True}
 

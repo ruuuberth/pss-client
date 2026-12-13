@@ -91,18 +91,18 @@ def test_to_pss_timestamp_formato():
 
 
 def test_session_token_aleatorio_persistido_y_estable(fake_tokens_file):
-    token = _session_token_for("Mail@Example.com", 42)
+    token = asyncio.run(_session_token_for("Mail@Example.com", 42))
     assert token.startswith("sess_42_")
-    assert _session_token_for("  mail@example.com ", 42) == token
+    assert asyncio.run(_session_token_for("  mail@example.com ", 42)) == token
     saved = json.loads(fake_tokens_file.read_text())
     assert saved["mail@example.com"]["session_token"] == token
     derivable = f"sess_42_{uuid5(NAMESPACE_URL, 'pss-client:session:mail@example.com')}"
     assert token != derivable
-    assert _session_token_for("otra@example.com", 43) != token
+    assert asyncio.run(_session_token_for("otra@example.com", 43)) != token
 
 
 def test_tokens_file_permisos_restrictivos(fake_tokens_file):
-    _session_token_for("mail@example.com", 42)
+    asyncio.run(_session_token_for("mail@example.com", 42))
     assert stat.S_IMODE(fake_tokens_file.stat().st_mode) == 0o600
 
 

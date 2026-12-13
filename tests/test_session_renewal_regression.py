@@ -529,3 +529,64 @@ async def test_user_me_tras_circuito_abierto_devuelve_401(logged_in, fake_api, s
         await pss_api.user_me(pss_api.SessionRequest(session_token=session_token))
     assert excinfo.value.status_code == 401
     assert excinfo.value.detail["reason"] == "session_expired"
+
+
+@_async_test
+async def test_guardado_de_tokens_serializado_bajo_concurrencia(logged_in, fake_api, server):
+    """Regresión: dos renovaciones concurrentes no se pisan tokens.json.
+
+    Sin el lock de tokens, cada _save_token hace load-mutar-write completo del
+    archivo, así que dos renovaciones a la vez pueden dejar el archivo con la
+    clave de una sesión solamente. El lock de auth.py lo evita.
+    """
+    from pss_client import auth as pss_auth
+
+    fake_api.register_account("segunda@example.com", PASSWORD)
+    second = await _login(email="segunda@example.com", password=PASSWORD)
+    assert set(pss_auth._load_tokens()) == {EMAIL, "segunda@example.com"}
+
+    r = await asyncio.gather(
+        pss_api._refresh_session_token(logged_in["session_token"]),
+        pss_api._refresh_session_token(second["session_token"]),
+    )
+    assert r == [True, True]
+
+    tokens = pss_auth._load_tokens()
+    assert set(tokens) == {EMAIL, "segunda@example.com"}, (
+        "una renovación pisó los tokens del otro usuario: el load-mutar-write "
+        "de tokens.json no está serializado")
+    assert "refresh_token" in tokens[EMAIL] and "refresh_token" in tokens["segunda@example.com"]
+    assert "session_token" in tokens[EMAIL] and "session_token" in tokens["segunda@example.com"]
+
+
+@_async_test
+async def test_restore_no_se_cuelga_si_la_api_tarda(logged_in, fake_api, server, monkeypatch):
+    import time
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    entry = pss_auth._load_tokens()[EMAIL]
+    fake_api.expire_access_token(entry["access_token"])  # entra en la rama de auth
+
+    # La API tarda 30s (timeout por defecto de PssHttpClient): sin el
+    # asyncio.wait_for del restore, esto bloquearía el arranque del gateway.
+    original = pss_auth.PssHttpClient.request
+
+    async def lenta(self, path, method="POST", json_body=None,
+                    response_root_tag=None, **params):
+        if path == "UserService/GetCurrentUser":
+            await asyncio.sleep(30)
+        return await original(self, path, method=method, json_body=json_body,
+                              response_root_tag=response_root_tag, **params)
+
+    monkeypatch.setattr(pss_auth.PssHttpClient, "request", lenta)
+
+    t0 = time.monotonic()
+    try:
+        assert await server.restart() == 1
+        # El timeout conserva la sesión (no se pierde por lentitud de red) pero
+        # NO bloquea el arranque: vuelve en ~RESTORE_VALIDATE_TIMEOUT.
+        assert session_token in pss_api.active_sessions
+        assert time.monotonic() - t0 < pss_api.RESTORE_VALIDATE_TIMEOUT + 5
+    finally:
+        pass
