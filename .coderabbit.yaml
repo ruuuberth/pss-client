@@ -1,6 +1,9 @@
 # CodeRabbit — revisor automático de PRs (IA) para este repo.
 # Docs: https://docs.coderabbit.ai/reference/configuration
 language: es
+# NOTA sobre path_filters: tokens.json vive en ~/.pss-client/ (fuera del repo),
+# no en el árbol de trabajo. El filtro no oculta nada del análisis: solo evita
+# que, si alguien comitea uno por error, sus tokens se filtren al revisor.
 
 reviews:
   profile: "assertive"

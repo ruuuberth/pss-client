@@ -272,11 +272,12 @@ async def _refresh_session_token(session_token: str) -> bool:
             return False
         except Exception as exc:
             # Bug inesperado (AttributeError, KeyError...): NO es señal de que
-            # el refreshToken esté muerto. Que salte a la vista sin tocar las
-            # credenciales guardadas.
+            # el refreshToken esté muerto. Se registra y se re-lanza sin tocar
+            # las credenciales: tragárilo ocultaría el bug y dejaría la sesión
+            # en un estado que nadie depura.
             logger.exception("[refresh] error inesperado con user %s; credenciales intactas",
                              login.user_id)
-            return False
+            raise
         finally:
             await auth.close()
     return await _fallo_refresh(session_token, login.user_id, token_al_entrar)

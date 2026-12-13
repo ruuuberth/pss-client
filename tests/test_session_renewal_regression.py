@@ -746,7 +746,11 @@ async def test_bug_inesperado_no_borra_credenciales(logged_in, fake_api, server,
 
     monkeypatch.setattr(pss_auth.PssAuth, "refresh_access_token", _roto)
 
-    assert await pss_api._refresh_session_token(session_token) is False
+    # Un bug de programación se propaga: tragarlo dejaría la sesión en un
+    # estado que nadie depura.
+    with pytest.raises(AttributeError):
+        await pss_api._refresh_session_token(session_token)
+
     # Ni circuito abierto ni contador incrementado ni credenciales tocadas.
     assert session_token in pss_api.active_sessions
     assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
