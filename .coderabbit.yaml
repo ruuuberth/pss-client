@@ -1,6 +1,6 @@
 # CodeRabbit — revisor automático de PRs (IA) para este repo.
 # Docs: https://docs.coderabbit.ai/reference/configuration
-language: es-MX
+language: es
 
 reviews:
   profile: "assertive"

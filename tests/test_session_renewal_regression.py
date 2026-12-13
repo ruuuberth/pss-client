@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import xml.etree.ElementTree as ET
+import aiohttp
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -489,8 +490,28 @@ async def test_restore_valida_token_y_descarta_si_no_se_renueva(
 
     assert await server.restart() == 0
     assert session_token not in pss_api.active_sessions
+    # Un único fallo de canje NO confirma que el refresh esté muerto: se conserva
+    # en disco para que el heartbeat lo reintente (review PR #33).
+    assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
+
+
+@_async_test
+async def test_restore_borra_refresh_solo_con_circuito_confirmado(
+        fake_api, server):
+    fake_api.register_account(EMAIL, PASSWORD)
+    out = await pss_api.login(pss_api.LoginRequest(email=EMAIL, password=PASSWORD))
+    session_token = out["session_token"]
     entry = pss_auth._load_tokens()[EMAIL]
-    assert "refresh_token" not in entry
+
+    fake_api.expire_access_token(entry["access_token"])
+    fake_api.expire_all_refresh_tokens()
+    # CONTADOR ya en el límite: el siguiente fallo confirma el refresh podrido.
+    pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
+
+    assert await server.restart() == 0
+    assert session_token not in pss_api.active_sessions
+    assert "refresh_token" not in pss_auth._load_tokens()[EMAIL], (
+        "con el circuito confirmado el refresh debe limpiarse de disco")
 
 
 @_async_test
@@ -590,3 +611,54 @@ async def test_restore_no_se_cuelga_si_la_api_tarda(logged_in, fake_api, server,
         assert time.monotonic() - t0 < pss_api.RESTORE_VALIDATE_TIMEOUT + 5
     finally:
         pass
+
+
+@_async_test
+async def test_restore_no_borra_refresh_por_fallo_transitorio(logged_in, fake_api, server, monkeypatch):
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    entry = pss_auth._load_tokens()[EMAIL]
+    fake_api.expire_access_token(entry["access_token"])  # entra en la rama de auth
+
+    # Un fallo transitorio (respuesta no-XML / red) al canjear el refresh NO
+    # debe borrar el refreshToken: el heartbeat reintentará.
+    original = pss_auth.PssHttpClient.request
+
+    async def con_fallo_red(self, path, method="POST", json_body=None,
+                            response_root_tag=None, **params):
+        if path == "UserService/GetCurrentUser":
+            raise aiohttp.ClientConnectionError("red caída")
+        return await original(self, path, method=method, json_body=json_body,
+                              response_root_tag=response_root_tag, **params)
+
+    monkeypatch.setattr(pss_auth.PssHttpClient, "request", con_fallo_red)
+
+    # La sesión puede descartarse en memoria, pero el refreshToken debe seguir
+    # en disco: es la única credencial que permite recuperar la cuenta.
+    await server.restart()
+    assert "refresh_token" in pss_auth._load_tokens()[EMAIL], (
+        "un fallo transitorio de red borró el refreshToken de disco: el usuario "
+        "tendría que hacer login completo sin necesidad")
+
+
+@_async_test
+async def test_fallo_al_persistir_no_abre_el_circuito(logged_in, fake_api, server, monkeypatch):
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+
+    # Disco lleno / solo-lectura: el canje del refreshToken es válido, pero
+    # _save_token no puede escribir. No debe contar como fallo del refresh.
+    def _write_tokens_roto(tokens):
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr(pss_auth, "_write_tokens", _write_tokens_roto)
+
+    for _ in range(pss_api.CIRCUIT_REFRESH_MAX + 1):
+        assert await pss_api._refresh_session_token(session_token) is True
+
+    # El circuito nunca se abrió: la sesión sigue viva y con el token nuevo.
+    assert session_token in pss_api.active_sessions
+    assert pss_api.active_sessions[session_token].access_token != logged_in["access_token"]
+    assert pss_api._refresh_fails == {}

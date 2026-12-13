@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional
 import asyncio
+import aiohttp
 import os
 from datetime import datetime, timezone
 
@@ -89,8 +90,9 @@ RESTORE_VALIDATE_TIMEOUT = 5
 async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
     # Valida barato el token restaurado con GetCurrentUser antes de revivir la sesión.
     # errorMessage de autorización -> el accessToken está muerto: intentar renovar;
-    # cualquier otro error de transporte -> se conserva la sesión y el heartbeat
-    # la renueva reactivamente al primer ciclo.
+    # fallo de red/timeout -> se conserva la sesión y el heartbeat la renueva
+    # reactivamente al primer ciclo (nunca se pierde una sesión por la red).
+    # CancelledError se propaga: cancelar es distinto de fallar.
     http = PssHttpClient()
     try:
         try:
@@ -104,20 +106,28 @@ async def _validar_sesion_restaurada(access_token: str, session_token: str, uid:
                 timeout=RESTORE_VALIDATE_TIMEOUT,
             )
         except asyncio.TimeoutError:
-            # Arranque sin respuesta de la API: no se descarta la sesión, para
-            # no perder una sesión viva solo por lentitud de red. El heartbeat
-            # la renueva reactivamente en cuanto entre.
             logger.warning("[startup] validación de user %s agotó %ds — sesión conservada",
                            uid, RESTORE_VALIDATE_TIMEOUT)
             return True
-        except PssApiError as exc:
-            if "authorize access token" not in str(exc).lower():
-                # error no-de-autorización: conserva la sesión (heartbeat reintenta)
-                return True
-            return await _refresh_session_token(session_token)
+        except (PssApiError, aiohttp.ClientError) as exc:
+            if isinstance(exc, PssApiError) and "authorize access token" in str(exc).lower():
+                return await _refresh_session_token(session_token)
+            # error no-de-autorización o de transporte: conserva la sesión
+            logger.warning("[startup] validación de user %s no concluyente (%r) — sesión conservada",
+                           uid, exc)
+            return True
         return True
     finally:
         await http.close()
+
+
+def _refresh_muerto_confirmado(session_token: str) -> bool:
+    # Tras _refresh_session_token == False, distingue un refresh realmente
+    # inservible de un fallo transitorio. Si el circuito se abrió, el contador
+    # llegó a CIRCUIT_REFRESH_MAX y _abrir_circuito_refresh ya limpió el archivo;
+    # si solo fue un fallo de red o una respuesta no-XML, el refresh sigue en
+    # disco y NO debe borrarse.
+    return _refresh_fails.get(session_token, 0) >= CIRCUIT_REFRESH_MAX
 
 
 async def _restore_sessions() -> int:
@@ -150,8 +160,12 @@ async def _restore_sessions() -> int:
             logger.info("[startup] sesión restaurada y validada user=%s (%s…)", uid, session_token[:24])
         else:
             active_sessions.pop(session_token, None)
-            _descartar_refresh_restaurado(uid)
-            logger.warning("[startup] sesión descartada al arrancar user=%s (token no renovable)", uid)
+            if _refresh_muerto_confirmado(session_token):
+                _descartar_refresh_restaurado(uid)
+                logger.warning("[startup] sesión descartada al arrancar user=%s (token no renovable)", uid)
+            else:
+                logger.warning("[startup] sesión no validada user=%s — refreshToken conservado "
+                               "para reintento (fallo transitorio)", uid)
     if restored:
         logger.info("[startup] %d sesión(es) restaurada(s) al arrancar", restored)
     return restored
@@ -233,9 +247,18 @@ async def _refresh_session_token(session_token: str) -> bool:
                 entry.get("device_key") or "", refresh)
             if new_login and new_login.user_id == login.user_id:
                 login.access_token = new_login.access_token
-                await _save_token(email, entry.get("device_key") or "", refresh,
-                            new_login.user_id, access_token=new_login.access_token)
                 _refresh_fails.pop(session_token, None)
+                try:
+                    await _save_token(email, entry.get("device_key") or "", refresh,
+                                      new_login.user_id,
+                                      access_token=new_login.access_token)
+                except OSError as exc:
+                    # El canje fue válido: perder la persistencia no debe contar
+                    # como fallo del refreshToken ni abrir el circuito.
+                    logger.error("[refresh] canje OK para user %s pero no se pudo "
+                                 "persistir (%r) — se reintenta en el siguiente ciclo",
+                                 login.user_id, exc)
+                    return True
                 logger.info("[refresh] accessToken renovado para user %s (saved_at=%s)",
                             login.user_id, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
                 return True
