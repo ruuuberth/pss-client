@@ -2,6 +2,7 @@ import logging
 import math
 import sys
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -29,7 +30,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger("pss_client.api")
 
-app = FastAPI(title="PSS API Gateway", version="0.2.0")
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    n = await _restore_sessions()
+    for token in list(active_sessions):
+        _start_heartbeat(token)
+    if n:
+        logger.info("[startup] heartbeat reactivado para %d sesión(es)", n)
+    yield
+
+
+app = FastAPI(title="PSS API Gateway", version="0.2.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -119,15 +131,6 @@ async def _restore_sessions() -> int:
     if restored:
         logger.info("[startup] %d sesión(es) restaurada(s) al arrancar", restored)
     return restored
-
-
-@app.on_event("startup")
-async def _on_startup() -> None:
-    n = await _restore_sessions()
-    for token in list(active_sessions):
-        _start_heartbeat(token)
-    if n:
-        logger.info("[startup] heartbeat reactivado para %d sesión(es)", n)
 
 
 def _refresh_lock(session_token: str) -> asyncio.Lock:

@@ -513,3 +513,19 @@ async def test_restore_error_no_autorizacion_mantiene_sesion(
 
     assert await server.restart() == 1
     assert session_token in pss_api.active_sessions
+
+
+@_async_test
+async def test_user_me_tras_circuito_abierto_devuelve_401(logged_in, fake_api, server):
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()
+    fake_api.expire_access_token(logged_in["access_token"])
+
+    for _ in range(3):
+        assert await pss_api._refresh_session_token(session_token) is False
+    assert session_token not in pss_api.active_sessions
+
+    with pytest.raises(pss_api.HTTPException) as excinfo:
+        await pss_api.user_me(pss_api.SessionRequest(session_token=session_token))
+    assert excinfo.value.status_code == 401
+    assert excinfo.value.detail["reason"] == "session_expired"
