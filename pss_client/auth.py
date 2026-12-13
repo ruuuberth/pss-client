@@ -16,6 +16,13 @@ from .transport import PssApiError, PssHttpClient
 
 _log = logging.getLogger("pss_client.auth")
 
+
+class RefreshTokenRejected(PssApiError):
+    # El servidor rechazó el canje del refreshToken (invalid or expired).
+    # Se distingue de los errores de transporte porque la respuesta SÍ
+    # llegó y es autoritativa: aquí el token está muerto de verdad.
+    pass
+
 # Serializa el load-mutar-write de tokens.json. Sin él, dos sesiones (dos
 # _heartbeat_loop, o un heartbeat y el circuit-breaker) leen el mismo archivo
 # y lo reescriben completo: el segundo pisa las claves del primero.
@@ -353,11 +360,17 @@ class PssAuth:
         if node is None:
             raise PssApiError(f"DeviceLogin17 sin <UserLogin>: {resp.root.attrib}")
         if not node.attrib.get("accessToken"):
-            raise PssApiError(json.dumps({
+            payload = json.dumps({
                 "reason": "linked_account",
                 "error_code": node.attrib.get("errorCode"),
                 "message": node.attrib.get("errorMessage"),
-            }))
+            })
+            # Un refreshToken rechazado (invalid or expired) NO es un fallo de
+            # transporte: es una respuesta autoritativa de que el token murió.
+            msg = (node.attrib.get("errorMessage") or "").lower()
+            if "refresh token" in msg and ("invalid" in msg or "expired" in msg):
+                raise RefreshTokenRejected(payload)
+            raise PssApiError(payload)
         user_child = node.find(".//User")
         if user_child is not None:
             for k, v in user_child.attrib.items():

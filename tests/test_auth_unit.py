@@ -14,6 +14,7 @@ from pss_client.auth import (
     DEVICE_TYPE_ANDROID,
     SAVY_CHECKSUM,
     PssAuth,
+    RefreshTokenRejected,
     UserLogin,
     _session_token_for,
     _to_pss_timestamp,
@@ -232,3 +233,39 @@ def test_email_password_login_credenciales_incorrectas(fake_tokens_file, fixed_n
     with pytest.raises(PssApiError, match="contrase"):
         asyncio.run(auth.email_password_login("user@example.com", "mal"))
     assert not fake_tokens_file.exists()
+
+
+def test_refresh_token_rejected_es_subclase_de_pssapierror():
+    assert issubclass(RefreshTokenRejected, PssApiError)
+
+
+def test_device_login_con_refresh_rechazado_lanza_refresh_token_rejected(monkeypatch):
+    # PSS rechaza el canje con errorCode 401 y SIN accessToken: es una
+    # respuesta autoritativa de que el refreshToken murió, no un fallo de
+    # transporte. Debe distinguirse para no borrar credenciales por fallos
+    # transitorios (issue #9).
+    class _Resp:
+        root = ET.fromstring(
+            '<UserService><UserLogin errorCode="401" '
+            'errorMessage="Refresh token is invalid or expired.">'
+            '<User Id="7000" Name="Ada"/></UserLogin></UserService>')
+
+    async def _request(self, path, **kwargs):
+        return _Resp()
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(RefreshTokenRejected):
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_muerto"))
+
+
+def test_device_login_con_error_de_red_no_es_refresh_rejected(monkeypatch):
+    # Un error de transporte NO debe clasificarse como refresh rechazado.
+    async def _request(self, path, **kwargs):
+        raise PssApiError("Respuesta no-XML de UserService: nada")
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_bueno"))
+    assert not isinstance(excinfo.value, RefreshTokenRejected)

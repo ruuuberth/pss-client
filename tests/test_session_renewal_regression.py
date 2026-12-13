@@ -488,10 +488,10 @@ async def test_restore_valida_token_y_descarta_si_no_se_renueva(
     fake_api.expire_access_token(entry["access_token"])
     fake_api.expire_all_refresh_tokens()
 
-    assert await server.restart() == 0
-    assert session_token not in pss_api.active_sessions
-    # Un único fallo de canje NO confirma que el refresh esté muerto: se conserva
-    # en disco para que el heartbeat lo reintente (review PR #33).
+    # Un único fallo de canje NO confirma que el refresh esté muerto: la sesión
+    # y el refreshToken se conservan para que el heartbeat reintente (review #33).
+    assert await server.restart() == 1
+    assert session_token in pss_api.active_sessions
     assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
 
 
@@ -619,24 +619,39 @@ async def test_restore_no_borra_refresh_por_fallo_transitorio(logged_in, fake_ap
 
     session_token = logged_in["session_token"]
     entry = pss_auth._load_tokens()[EMAIL]
-    fake_api.expire_access_token(entry["access_token"])  # entra en la rama de auth
+    # El accessToken está muerto -> GetCurrentUser responde "authorize access
+    # token" -> el restore intenta canjear el refreshToken.
+    fake_api.expire_access_token(entry["access_token"])
 
-    # Un fallo transitorio (respuesta no-XML / red) al canjear el refresh NO
-    # debe borrar el refreshToken: el heartbeat reintentará.
+    # El fallo transitorio se inyecta EN EL CANJE (DeviceLogin17 con
+    # RefreshToken), no en GetCurrentUser: si fallara en GetCurrentUser la
+    # sesión se conservaría sin llegar a probar el canje y el test no cubriría
+    # la rama que hay que probar.
     original = pss_auth.PssHttpClient.request
+    canjes = {"n": 0}
 
     async def con_fallo_red(self, path, method="POST", json_body=None,
                             response_root_tag=None, **params):
-        if path == "UserService/GetCurrentUser":
+        if path == "UserService/DeviceLogin17" and params.get("RefreshToken"):
+            canjes["n"] += 1
             raise aiohttp.ClientConnectionError("red caída")
         return await original(self, path, method=method, json_body=json_body,
                               response_root_tag=response_root_tag, **params)
 
     monkeypatch.setattr(pss_auth.PssHttpClient, "request", con_fallo_red)
 
-    # La sesión puede descartarse en memoria, pero el refreshToken debe seguir
-    # en disco: es la única credencial que permite recuperar la cuenta.
     await server.restart()
+    assert canjes["n"] >= 1, "el canje del refreshToken nunca se intentó: el test no prueba la rama"
+
+    # Un fallo de red NO descarta la sesión: se conserva para que el heartbeat
+    # reintente (y la sesión restaurada sigue viva).
+    assert session_token in pss_api.active_sessions, (
+        "un fallo de red descartó una sesión que sigue siendo válida")
+    assert pss_api._refresh_fails == {}, (
+        "un fallo de transporte se contó para el circuit-breaker")
+
+    # El refreshToken permanece en disco: es la única credencial que permite
+    # recuperar la cuenta sin login completo.
     assert "refresh_token" in pss_auth._load_tokens()[EMAIL], (
         "un fallo transitorio de red borró el refreshToken de disco: el usuario "
         "tendría que hacer login completo sin necesidad")

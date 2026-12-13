@@ -14,7 +14,7 @@ import aiohttp
 import os
 from datetime import datetime, timezone
 
-from pss_client.auth import PssAuth, UserLogin
+from pss_client.auth import PssAuth, UserLogin, RefreshTokenRejected
 from pss_client.transport import PssApiError, PssHttpClient
 from pss_client.ship import PssShipService
 from pss_client.game import PssGameService, create_action_checksum
@@ -121,15 +121,6 @@ async def _validar_sesion_restaurada(access_token: str, session_token: str, uid:
         await http.close()
 
 
-def _refresh_muerto_confirmado(session_token: str) -> bool:
-    # Tras _refresh_session_token == False, distingue un refresh realmente
-    # inservible de un fallo transitorio. Si el circuito se abrió, el contador
-    # llegó a CIRCUIT_REFRESH_MAX y _abrir_circuito_refresh ya limpió el archivo;
-    # si solo fue un fallo de red o una respuesta no-XML, el refresh sigue en
-    # disco y NO debe borrarse.
-    return _refresh_fails.get(session_token, 0) >= CIRCUIT_REFRESH_MAX
-
-
 async def _restore_sessions() -> int:
     from pss_client.auth import _load_tokens
     pendientes = []
@@ -159,13 +150,17 @@ async def _restore_sessions() -> int:
             restored += 1
             logger.info("[startup] sesión restaurada y validada user=%s (%s…)", uid, session_token[:24])
         else:
-            active_sessions.pop(session_token, None)
-            if _refresh_muerto_confirmado(session_token):
+            if session_token not in active_sessions:
+                active_sessions.pop(session_token, None)
                 _descartar_refresh_restaurado(uid)
                 logger.warning("[startup] sesión descartada al arrancar user=%s (token no renovable)", uid)
             else:
-                logger.warning("[startup] sesión no validada user=%s — refreshToken conservado "
-                               "para reintento (fallo transitorio)", uid)
+                # Fallo transitorio (red, XML truncado, timeout): el token puede
+                # seguir vivo, así que la sesión se queda para que el heartbeat
+                # la renueva reactivamente. No se toca el refreshToken en disco.
+                restored += 1
+                logger.warning("[startup] sesión no validada user=%s — se conserva para "
+                               "reintento (fallo transitorio)", uid)
     if restored:
         logger.info("[startup] %d sesión(es) restaurada(s) al arrancar", restored)
     return restored
@@ -179,11 +174,18 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
     return lock
 
 
-def _abrir_circuito_refresh(session_token: str, user_id: int) -> None:
+def _abrir_circuito_refresh(session_token: str, user_id: int,
+                            access_token: str = "") -> None:
     # Circuit-breaker: tras N fallos consecutivos de renovación, se considera
     # el refresh podrido. Se elimina la sesión en activo y su refresh del
     # archivo de tokens para romper el loop infinito de warnings; solo el
     # login de email+password recupera la cuenta.
+    if access_token and not _mismo_access_token(session_token, access_token):
+        # Un login de la misma cuenta reemplazó la sesión mientras el canje
+        # viejo fallaba: ese fallo no debe borrar la sesión nueva.
+        logger.info("[refresh] circuito pospuesto para user %s: la sesión fue "
+                    "reemplazada por un login más reciente", user_id)
+        return
     active_sessions.pop(session_token, None)
     task = _heartbeat_tasks.pop(session_token, None)
     if task is not None:
@@ -263,14 +265,47 @@ async def _refresh_session_token(session_token: str) -> bool:
                             login.user_id, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
                 return True
             logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
+            return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+        except RefreshTokenRejected as exc:
+            # El servidor rechazó el canje: el refreshToken está muerto de
+            # verdad. Esto SÍ cuenta para el circuito.
+            logger.warning("[refresh] refreshToken rechazado para user %s: %r",
+                           login.user_id, exc)
+            return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+        except (PssApiError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            # Fallo del TRANSPORTE, no del token: una respuesta no-XML, XML
+            # truncado, un timeout o la red caída no confirman que el
+            # refreshToken esté muerto. No se cuenta para el circuito, para no
+            # borrar credenciales que siguen sirviendo cuando el servidor
+            # vuelve.
+            logger.warning("[refresh] fallo transitorio renovando token de user %s: %r",
+                           login.user_id, exc)
+            # No es un fallo del token: la sesión se conserva para que el
+            # heartbeat reintente cuando el servidor vuelva.
+            return False
         except Exception as exc:
             logger.warning("[refresh] fallo renovando token de user %s: %r", login.user_id, exc)
+            return _fallo_refresh(session_token, login.user_id, token_al_entrar)
         finally:
             await auth.close()
+    return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+
+
+def _fallo_refresh(session_token: str, user_id: int, access_token: str = "") -> bool:
+    # Cuenta un fallo CONFIRMADO del refreshToken y abre el circuito al
+    # llegar al límite. Los fallos de transporte no pasan por aquí.
     _refresh_fails[session_token] = _refresh_fails.get(session_token, 0) + 1
     if _refresh_fails[session_token] >= CIRCUIT_REFRESH_MAX:
-        _abrir_circuito_refresh(session_token, login.user_id)
+        _abrir_circuito_refresh(session_token, user_id, access_token)
     return False
+
+
+def _mismo_access_token(session_token: str, access_token: str) -> bool:
+    # ¿La sesión sigue siendo la misma con la que empezó el refresher? Si un
+    # login de la misma cuenta reemplazó la sesión, el fallo del canje viejo
+    # no debe borrar la nueva.
+    login = active_sessions.get(session_token)
+    return login is not None and login.access_token == access_token
 
 
 PROACTIVE_REFRESH_AFTER = 45 * 60
