@@ -687,14 +687,16 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
 
     Validar en serie multiplicaba el timeout por el número de sesiones; sin
     límite, el arranque abriría todas las conexiones a la vez. El semáforo
-    mantiene el arranque acotado y sigue siendo paralelo.
+    mantiene el arranque paralelo y con tope.
     """
     from pss_client import auth as pss_auth
 
-    for i in range(RESTORE_MAX_CONCURRENCIA + 3):
+    total = RESTORE_MAX_CONCURRENCIA + 3
+    for i in range(total):
         email = f"user{i}@example.com"
         fake_api.register_account(email, PASSWORD)
         await _login(email=email, password=PASSWORD)
+    assert len(pss_auth._load_tokens()) == total + 1  # + la sesión de logged_in
 
     simultaneas = {"n": 0, "max": 0}
     original = pss_auth.PssHttpClient.request
@@ -704,10 +706,13 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
         if path != "UserService/GetCurrentUser":
             return await original(self, path, method=method, json_body=json_body,
                                   response_root_tag=response_root_tag, **params)
-        # Se cuenta DENTRO de la petición, que es donde el semáforo está tomado.
+        # El contador se marca al ENTRAR y al salir: si el restore es en serie
+        # nunca se solapan, y si no hay semáforo entran todas a la vez.
         simultaneas["n"] += 1
         simultaneas["max"] = max(simultaneas["max"], simultaneas["n"])
         try:
+            # Cedemos el control para que las demás tareas puedan entrar: sin
+            # este punto las corrutinas no se intercalan y no se observa nada.
             await asyncio.sleep(0)
             return await original(self, path, method=method, json_body=json_body,
                                   response_root_tag=response_root_tag, **params)
@@ -716,10 +721,16 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
 
     monkeypatch.setattr(pss_auth.PssHttpClient, "request", con_contador)
 
-    assert await server.restart() >= RESTORE_MAX_CONCURRENCIA
+    restauradas = await server.restart()
+    assert restauradas == total + 1, f"se restauraron {restauradas}, se esperaban {total + 1}"
+
     assert simultaneas["max"] <= RESTORE_MAX_CONCURRENCIA, (
         f"se validaron {simultaneas['max']} sesiones a la vez; el límite es "
         f"{RESTORE_MAX_CONCURRENCIA}")
+    assert 1 < simultaneas["max"] <= RESTORE_MAX_CONCURRENCIA, (
+        f"el restore dejó de validar en paralelo (máximo observado: "
+        f"{simultaneas['max']}); con serie el arranque se multiplica por el "
+        f"número de sesiones")
 
 
 @_async_test
