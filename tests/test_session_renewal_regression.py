@@ -15,6 +15,7 @@ from pss_client import auth as pss_auth
 from pss_client.transport import PssApiError, PssResponse
 
 EMAIL = "ada@example.com"
+RESTORE_MAX_CONCURRENCIA = 5
 PASSWORD = "pw-ada"
 
 
@@ -677,3 +678,44 @@ async def test_fallo_al_persistir_no_abre_el_circuito(logged_in, fake_api, serve
     assert session_token in pss_api.active_sessions
     assert pss_api.active_sessions[session_token].access_token != logged_in["access_token"]
     assert pss_api._refresh_fails == {}
+
+
+@_async_test
+async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, server, monkeypatch):
+    """Regresión: el restore valida en paralelo pero ACOTADO.
+
+    Validar en serie multiplicaba el timeout por el número de sesiones; sin
+    límite, el arranque abriría todas las conexiones a la vez. El semáforo
+    mantiene el arranque acotado y sigue siendo paralelo.
+    """
+    from pss_client import auth as pss_auth
+
+    for i in range(RESTORE_MAX_CONCURRENCIA + 3):
+        email = f"user{i}@example.com"
+        fake_api.register_account(email, PASSWORD)
+        await _login(email=email, password=PASSWORD)
+
+    simultaneas = {"n": 0, "max": 0}
+    original = pss_auth.PssHttpClient.request
+
+    async def con_contador(self, path, method="POST", json_body=None,
+                           response_root_tag=None, **params):
+        if path != "UserService/GetCurrentUser":
+            return await original(self, path, method=method, json_body=json_body,
+                                  response_root_tag=response_root_tag, **params)
+        # Se cuenta DENTRO de la petición, que es donde el semáforo está tomado.
+        simultaneas["n"] += 1
+        simultaneas["max"] = max(simultaneas["max"], simultaneas["n"])
+        try:
+            await asyncio.sleep(0)
+            return await original(self, path, method=method, json_body=json_body,
+                                  response_root_tag=response_root_tag, **params)
+        finally:
+            simultaneas["n"] -= 1
+
+    monkeypatch.setattr(pss_auth.PssHttpClient, "request", con_contador)
+
+    assert await server.restart() >= RESTORE_MAX_CONCURRENCIA
+    assert simultaneas["max"] <= RESTORE_MAX_CONCURRENCIA, (
+        f"se validaron {simultaneas['max']} sesiones a la vez; el límite es "
+        f"{RESTORE_MAX_CONCURRENCIA}")

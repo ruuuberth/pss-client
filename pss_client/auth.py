@@ -26,6 +26,10 @@ class RefreshTokenRejected(PssApiError):
 # Serializa el load-mutar-write de tokens.json. Sin él, dos sesiones (dos
 # _heartbeat_loop, o un heartbeat y el circuit-breaker) leen el mismo archivo
 # y lo reescriben completo: el segundo pisa las claves del primero.
+# shortcut: lock de proceso único; el gateway corre con un solo worker
+# (uvicorn.run sin workers). Si algún día se despliega con varios procesos,
+# esto deja de bastar: hace falta un lock de fichero (fcntl.flock) sobre
+# tokens.json, porque cada worker tendría su propio asyncio.Lock.
 _tokens_lock = asyncio.Lock()
 
 

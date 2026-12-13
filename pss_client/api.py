@@ -85,6 +85,7 @@ def _immunity_info(immunity_date: Optional[str]) -> dict:
 
 
 RESTORE_VALIDATE_TIMEOUT = 5
+RESTORE_MAX_CONCURRENCIA = 5
 
 
 async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
@@ -138,10 +139,17 @@ async def _restore_sessions() -> int:
         pendientes.append((session_token, at, uid))
     if not pendientes:
         return 0
-    # En paralelo: validar en serie multiplicaría el timeout por el número de
-    # sesiones y retrasaría el arranque del gateway.
+    # En paralelo, pero acotado: validar en serie multiplicaría el timeout por
+    # el número de sesiones, y sin límite se abrirían todas las conexiones a la
+    # vez en el arranque. El semáforo mantiene el arranque acotado en peor caso.
+    semaforo = asyncio.Semaphore(RESTORE_MAX_CONCURRENCIA)
+
+    async def _validar_con_semaforo(at, session_token, uid):
+        async with semaforo:
+            return await _validar_sesion_restaurada(at, session_token, uid)
+
     resultados = await asyncio.gather(*(
-        _validar_sesion_restaurada(at, session_token, uid)
+        _validar_con_semaforo(at, session_token, uid)
         for session_token, at, uid in pendientes
     ))
     restored = 0
