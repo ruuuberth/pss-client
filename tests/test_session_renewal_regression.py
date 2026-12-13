@@ -583,35 +583,36 @@ async def test_guardado_de_tokens_serializado_bajo_concurrencia(logged_in, fake_
 
 @_async_test
 async def test_restore_no_se_cuelga_si_la_api_tarda(logged_in, fake_api, server, monkeypatch):
-    import time
+    """Regresión: la validación del restore tiene timeout propio.
+
+    Sin el wait_for, PssHttpClient usaría su timeout por defecto de 30s y el
+    arranque del gateway quedaría bloqueado (peor aún con varias sesiones).
+    Se comprueba que se pide exactamente RESTORE_VALIDATE_TIMEOUT y que un
+    TimeoutError conserva la sesión, sin dormir ni depender del reloj real.
+    """
     from pss_client import auth as pss_auth
 
     session_token = logged_in["session_token"]
     entry = pss_auth._load_tokens()[EMAIL]
-    fake_api.expire_access_token(entry["access_token"])  # entra en la rama de auth
+    fake_api.expire_access_token(entry["access_token"])  # rama de autorización
 
-    # La API tarda 30s (timeout por defecto de PssHttpClient): sin el
-    # asyncio.wait_for del restore, esto bloquearía el arranque del gateway.
-    original = pss_auth.PssHttpClient.request
+    pedidos = {"n": 0}
 
-    async def lenta(self, path, method="POST", json_body=None,
-                    response_root_tag=None, **params):
-        if path == "UserService/GetCurrentUser":
-            await asyncio.sleep(30)
-        return await original(self, path, method=method, json_body=json_body,
-                              response_root_tag=response_root_tag, **params)
+    async def wait_for_falso(coro, timeout):
+        assert timeout == pss_api.RESTORE_VALIDATE_TIMEOUT, (
+            f"el restore debe acotar la validación a {pss_api.RESTORE_VALIDATE_TIMEOUT}s, "
+            f"pidió {timeout}")
+        pedidos["n"] += 1
+        coro.close()  # no se llega a ejecutar: se simula el timeout
+        raise asyncio.TimeoutError
 
-    monkeypatch.setattr(pss_auth.PssHttpClient, "request", lenta)
+    monkeypatch.setattr(pss_api.asyncio, "wait_for", wait_for_falso)
 
-    t0 = time.monotonic()
-    try:
-        assert await server.restart() == 1
-        # El timeout conserva la sesión (no se pierde por lentitud de red) pero
-        # NO bloquea el arranque: vuelve en ~RESTORE_VALIDATE_TIMEOUT.
-        assert session_token in pss_api.active_sessions
-        assert time.monotonic() - t0 < pss_api.RESTORE_VALIDATE_TIMEOUT + 5
-    finally:
-        pass
+    assert await server.restart() == 1
+    assert pedidos["n"] == 1, "el timeout no se aplicó a la validación del restore"
+    # El timeout no descarta la sesión: se conserva para el reintento.
+    assert session_token in pss_api.active_sessions
+    assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
 
 
 @_async_test
@@ -719,3 +720,50 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
     assert simultaneas["max"] <= RESTORE_MAX_CONCURRENCIA, (
         f"se validaron {simultaneas['max']} sesiones a la vez; el límite es "
         f"{RESTORE_MAX_CONCURRENCIA}")
+
+
+@_async_test
+async def test_bug_inesperado_no_borra_credenciales(logged_in, fake_api, server, monkeypatch):
+    """Un error de programación no es señal de que el refreshToken murió."""
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
+
+    async def _roto(self, device_key, refresh_token):
+        raise AttributeError("bug interno, no del token")
+
+    monkeypatch.setattr(pss_auth.PssAuth, "refresh_access_token", _roto)
+
+    assert await pss_api._refresh_session_token(session_token) is False
+    # Ni circuito abierto ni contador incrementado ni credenciales tocadas.
+    assert session_token in pss_api.active_sessions
+    assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
+
+
+@_async_test
+async def test_circuito_limpia_credenciales_bajo_el_lock(logged_in, fake_api, server, monkeypatch):
+    """Regresión: toda escritura de tokens.json pasa por el lock de auth."""
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()
+
+    escrituras_fuera_del_lock = {"n": 0}
+    original_write = pss_auth._write_tokens
+
+    def _write_tokens_espia(tokens):
+        # Si el lock NO está tomado, esta escritura es la de la carrera.
+        if not pss_auth._tokens_lock.locked():
+            escrituras_fuera_del_lock["n"] += 1
+        original_write(tokens)
+
+    monkeypatch.setattr(pss_auth, "_write_tokens", _write_tokens_espia)
+
+    for _ in range(3):
+        assert await pss_api._refresh_session_token(session_token) is False
+
+    assert session_token not in pss_api.active_sessions
+    assert escrituras_fuera_del_lock["n"] == 0, (
+        "el circuit-breaker escribió tokens.json sin tomar _tokens_lock")
+    assert "refresh_token" not in pss_auth._load_tokens()[EMAIL]

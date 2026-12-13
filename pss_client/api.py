@@ -14,7 +14,7 @@ import aiohttp
 import os
 from datetime import datetime, timezone
 
-from pss_client.auth import PssAuth, UserLogin, RefreshTokenRejected
+from pss_client.auth import PssAuth, UserLogin, RefreshTokenRejected, _limpiar_credenciales
 from pss_client.transport import PssApiError, PssHttpClient
 from pss_client.ship import PssShipService
 from pss_client.game import PssGameService, create_action_checksum
@@ -160,7 +160,7 @@ async def _restore_sessions() -> int:
         else:
             if session_token not in active_sessions:
                 active_sessions.pop(session_token, None)
-                _descartar_refresh_restaurado(uid)
+                await _limpiar_credenciales(uid)
                 logger.warning("[startup] sesión descartada al arrancar user=%s (token no renovable)", uid)
             else:
                 # Fallo transitorio (red, XML truncado, timeout): el token puede
@@ -182,8 +182,8 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
     return lock
 
 
-def _abrir_circuito_refresh(session_token: str, user_id: int,
-                            access_token: str = "") -> None:
+async def _abrir_circuito_refresh(session_token: str, user_id: int,
+                                 access_token: str = "") -> None:
     # Circuit-breaker: tras N fallos consecutivos de renovación, se considera
     # el refresh podrido. Se elimina la sesión en activo y su refresh del
     # archivo de tokens para romper el loop infinito de warnings; solo el
@@ -200,33 +200,12 @@ def _abrir_circuito_refresh(session_token: str, user_id: int,
         task.cancel()
     _session_refresh_locks.pop(session_token, None)
     _refresh_fails.pop(session_token, None)
-    from pss_client.auth import _email_for_user, _load_tokens, _write_tokens
-    email = _email_for_user(user_id) or ""
-    if email:
-        tokens = _load_tokens()
-        entry = tokens.get(email) or {}
-        entry.pop("session_token", None)
-        entry.pop("access_token", None)
-        entry.pop("refresh_token", None)
-        _write_tokens(tokens)
-        logger.warning("[refresh] CIRCUIT-OPEN user %s: sesión descartada y refresh limpiado "
-                       "tras %d fallos consecutivos", user_id, CIRCUIT_REFRESH_MAX)
+    await _limpiar_credenciales(user_id)
+    logger.warning("[refresh] CIRCUIT-OPEN user %s: sesión descartada y refresh limpiado "
+                   "tras %d fallos consecutivos", user_id, CIRCUIT_REFRESH_MAX)
 
 
-def _descartar_refresh_restaurado(user_id: int) -> None:
-    # Restauración fallida: el accessToken no se renovó, así que el refresh no
-    # puede confiarse. Lo elimina para forzar re-login de email+password.
-    from pss_client.auth import _email_for_user, _load_tokens, _write_tokens
-    email = _email_for_user(user_id) or ""
-    if email:
-        tokens = _load_tokens()
-        entry = tokens.get(email) or {}
-        changed = False
-        for key in ("refresh_token", "access_token", "session_token"):
-            if entry.pop(key, None) is not None:
-                changed = True
-        if changed:
-            _write_tokens(tokens)
+
 
 
 async def _refresh_session_token(session_token: str) -> bool:
@@ -273,13 +252,13 @@ async def _refresh_session_token(session_token: str) -> bool:
                             login.user_id, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
                 return True
             logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
-            return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+            return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
         except RefreshTokenRejected as exc:
             # El servidor rechazó el canje: el refreshToken está muerto de
             # verdad. Esto SÍ cuenta para el circuito.
             logger.warning("[refresh] refreshToken rechazado para user %s: %r",
                            login.user_id, exc)
-            return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+            return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
         except (PssApiError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
             # Fallo del TRANSPORTE, no del token: una respuesta no-XML, XML
             # truncado, un timeout o la red caída no confirman que el
@@ -292,19 +271,23 @@ async def _refresh_session_token(session_token: str) -> bool:
             # heartbeat reintente cuando el servidor vuelva.
             return False
         except Exception as exc:
-            logger.warning("[refresh] fallo renovando token de user %s: %r", login.user_id, exc)
-            return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+            # Bug inesperado (AttributeError, KeyError...): NO es señal de que
+            # el refreshToken esté muerto. Que salte a la vista sin tocar las
+            # credenciales guardadas.
+            logger.exception("[refresh] error inesperado con user %s; credenciales intactas",
+                             login.user_id)
+            return False
         finally:
             await auth.close()
-    return _fallo_refresh(session_token, login.user_id, token_al_entrar)
+    return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
 
 
-def _fallo_refresh(session_token: str, user_id: int, access_token: str = "") -> bool:
+async def _fallo_refresh(session_token: str, user_id: int, access_token: str = "") -> bool:
     # Cuenta un fallo CONFIRMADO del refreshToken y abre el circuito al
     # llegar al límite. Los fallos de transporte no pasan por aquí.
     _refresh_fails[session_token] = _refresh_fails.get(session_token, 0) + 1
     if _refresh_fails[session_token] >= CIRCUIT_REFRESH_MAX:
-        _abrir_circuito_refresh(session_token, user_id, access_token)
+        await _abrir_circuito_refresh(session_token, user_id, access_token)
     return False
 
 

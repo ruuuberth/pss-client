@@ -150,6 +150,25 @@ async def _invalidate_session(email: str) -> None:
         _write_tokens(tokens)
 
 
+async def _limpiar_credenciales(user_id: int) -> None:
+    # Borra session_token/access_token/refresh_token de la cuenta, bajo el
+    # mismo lock que el resto de escrituras: si se hiciera fuera, dos tareas
+    # concurrentes (heartbeat, circuit-breaker, login) reescribirían el
+    # archivo completo cada una y la segunda pisaría a la primera.
+    async with _tokens_lock:
+        email = _email_for_user(user_id) or ""
+        if not email:
+            return
+        tokens = _load_tokens()
+        entry = tokens.get(email) or {}
+        changed = False
+        for key in ("session_token", "access_token", "refresh_token"):
+            if entry.pop(key, None) is not None:
+                changed = True
+        if changed:
+            _write_tokens(tokens)
+
+
 def _email_for_user(user_id: int) -> Optional[str]:
     for email, entry in _load_tokens().items():
         if int(entry.get("user_id") or 0) == user_id:
