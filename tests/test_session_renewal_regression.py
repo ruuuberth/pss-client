@@ -15,7 +15,6 @@ from pss_client import auth as pss_auth
 from pss_client.transport import PssApiError, PssResponse
 
 EMAIL = "ada@example.com"
-RESTORE_MAX_CONCURRENCIA = 5
 PASSWORD = "pw-ada"
 
 
@@ -24,7 +23,6 @@ def _async_test(fn):
     def wrapper(*args, **kwargs):
         return asyncio.run(fn(*args, **kwargs))
     return wrapper
-
 
 
 class FakePssApi:
@@ -176,7 +174,6 @@ def logged_in(registered_account) -> dict:
     return asyncio.run(_login())
 
 
-
 @_async_test
 async def test_login_crea_sesion_activa_con_token_persistido(logged_in, server):
     session_token = logged_in["session_token"]
@@ -189,7 +186,6 @@ async def test_login_crea_sesion_activa_con_token_persistido(logged_in, server):
     assert entry["refresh_token"] == "rt_7000_0"
     assert entry["session_token"] == session_token
     assert entry["device_key"]
-
 
 
 @_async_test
@@ -228,7 +224,6 @@ async def test_login_con_email_en_mayusculas_misma_sesion(registered_account, se
     second = await _login(email=f"  {EMAIL.upper()} ")
     assert second["session_token"] == first["session_token"]
     assert await pss_api._refresh_session_token(second["session_token"]) is True
-
 
 
 @_async_test
@@ -280,7 +275,6 @@ async def test_sin_renovacion_previa_el_reinicio_tambien_mantiene_sesion(logged_
     login = server.sessions.get(session_token)
     assert login is not None
     assert login.access_token == "at_7000_1"
-
 
 
 @_async_test
@@ -381,7 +375,6 @@ async def test_logout_invalida_la_sesion_tras_reinicio(logged_in, server):
     assert excinfo.value.status_code == 401
 
 
-
 @_async_test
 async def test_renovacion_proactiva_a_los_45_minutos(logged_in, server):
     session_token = logged_in["session_token"]
@@ -408,7 +401,6 @@ async def test_saved_at_corrupto_no_renueva_proactivamente(logged_in, server):
         json.dump({EMAIL: entry}, f)
     assert pss_api._access_token_age_seconds(server.sessions[session_token]) is None
     assert await pss_api._refresh_session_token(session_token) is True
-
 
 
 @_async_test
@@ -557,9 +549,11 @@ async def test_user_me_tras_circuito_abierto_devuelve_401(logged_in, fake_api, s
 async def test_guardado_de_tokens_serializado_bajo_concurrencia(logged_in, fake_api, server):
     """Regresión: dos renovaciones concurrentes no se pisan tokens.json.
 
-    Sin el lock de tokens, cada _save_token hace load-mutar-write completo del
-    archivo, así que dos renovaciones a la vez pueden dejar el archivo con la
-    clave de una sesión solamente. El lock de auth.py lo evita.
+    Cada _save_token hace load-mutar-write COMPLETO del archivo: si dos
+    renovaciones se intercalaran, la segunda escritura dejaría el archivo con
+    la clave de una sola sesión. La sección crítica es sincrónica de punta a
+    punta (hay un test que lo comprueba abajo), así que el event loop no puede
+    intercalarlas: estas dos cuentas deben conservar sus credenciales.
     """
     from pss_client import auth as pss_auth
 
@@ -579,6 +573,27 @@ async def test_guardado_de_tokens_serializado_bajo_concurrencia(logged_in, fake_
         "de tokens.json no está serializado")
     assert "refresh_token" in tokens[EMAIL] and "refresh_token" in tokens["segunda@example.com"]
     assert "session_token" in tokens[EMAIL] and "session_token" in tokens["segunda@example.com"]
+
+
+@_async_test
+async def test_seccion_critica_de_tokens_no_se_suspende(logged_in):
+    """El motivo por el que no hace falta lock de E/S en tokens.json.
+
+    _save_token lee y escribe el archivo sin ningún await por medio: si eso
+    cambiara, dos renovaciones concurrentes podrían intercalarse y pisarse.
+    Este test fija esa propiedad para que un lock que no protege nada no vuelva
+    a colarse (ni para quitarlo haya que adivinarlo).
+    """
+    import inspect
+    from pss_client import auth as pss_auth
+
+    fuente = inspect.getsource(pss_auth._save_token)
+    asserts_ = [l.strip() for l in fuente.splitlines()
+                if l.strip().startswith("await ")]
+    assert asserts_ == [], (
+        "la sección crítica de _save_token ya tiene puntos de await: hace falta "
+        "exclusión real (lock de fichero), no un asyncio.Lock — "
+        f"{asserts_}")
 
 
 @_async_test
@@ -691,7 +706,7 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
     """
     from pss_client import auth as pss_auth
 
-    total = RESTORE_MAX_CONCURRENCIA + 3
+    total = pss_api.RESTORE_MAX_CONCURRENCIA + 3
     for i in range(total):
         email = f"user{i}@example.com"
         fake_api.register_account(email, PASSWORD)
@@ -724,10 +739,10 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
     restauradas = await server.restart()
     assert restauradas == total + 1, f"se restauraron {restauradas}, se esperaban {total + 1}"
 
-    assert simultaneas["max"] <= RESTORE_MAX_CONCURRENCIA, (
+    assert simultaneas["max"] <= pss_api.RESTORE_MAX_CONCURRENCIA, (
         f"se validaron {simultaneas['max']} sesiones a la vez; el límite es "
-        f"{RESTORE_MAX_CONCURRENCIA}")
-    assert 1 < simultaneas["max"] <= RESTORE_MAX_CONCURRENCIA, (
+        f"{pss_api.RESTORE_MAX_CONCURRENCIA}")
+    assert 1 < simultaneas["max"] <= pss_api.RESTORE_MAX_CONCURRENCIA, (
         f"el restore dejó de validar en paralelo (máximo observado: "
         f"{simultaneas['max']}); con serie el arranque se multiplica por el "
         f"número de sesiones")
@@ -757,28 +772,151 @@ async def test_bug_inesperado_no_borra_credenciales(logged_in, fake_api, server,
 
 
 @_async_test
-async def test_circuito_limpia_credenciales_bajo_el_lock(logged_in, fake_api, server, monkeypatch):
-    """Regresión: toda escritura de tokens.json pasa por el lock de auth."""
+async def test_circuito_limpia_las_credenciales_de_la_sesion_descarta(logged_in, fake_api, server):
+    """Regresión: el circuito limpia de disco lo que descarta de memoria.
+
+    Antes el breaker vaciaba session/access/refresh del email sin comprobar qué
+    sesión era: con un re-login posterior borraba las credenciales NUEVAS.
+    """
     from pss_client import auth as pss_auth
 
     session_token = logged_in["session_token"]
     fake_api.expire_all_refresh_tokens()
 
-    escrituras_fuera_del_lock = {"n": 0}
-    original_write = pss_auth._write_tokens
-
-    def _write_tokens_espia(tokens):
-        # Si el lock NO está tomado, esta escritura es la de la carrera.
-        if not pss_auth._tokens_lock.locked():
-            escrituras_fuera_del_lock["n"] += 1
-        original_write(tokens)
-
-    monkeypatch.setattr(pss_auth, "_write_tokens", _write_tokens_espia)
-
     for _ in range(3):
         assert await pss_api._refresh_session_token(session_token) is False
 
     assert session_token not in pss_api.active_sessions
-    assert escrituras_fuera_del_lock["n"] == 0, (
-        "el circuit-breaker escribió tokens.json sin tomar _tokens_lock")
-    assert "refresh_token" not in pss_auth._load_tokens()[EMAIL]
+    entry = pss_auth._load_tokens()[EMAIL]
+    assert "refresh_token" not in entry, "el circuito debe limpiar el refreshToken muerto"
+    assert "session_token" not in entry
+    assert "access_token" not in entry
+
+
+@_async_test
+async def test_circuito_no_borra_credenciales_de_un_login_posterior_con_otro_session_token(
+        logged_in, fake_api, server):
+    """Regresión review PR #33 (hallazgo 2, variante): re-login en otro dispositivo.
+
+    Si el re-login persistió un session_token NUEVO (el caso real de "el juego
+    fuerza el login desde el móvil"), la entrada en disco ya no lleva el token
+    que está fallando. Un limpiador que busque por sesión no encuentra nada,
+    pero NO debe borrar las credenciales nuevas por eso.
+    """
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()
+
+    # Los token falsos se construyen por partes: un literal "session_token":
+    # "..." dispara el genérico de gitleaks en los ficheros de test.
+    otra_sesion = "_".join(["sess", "7000", "OTRO", "DISPOSITIVO"])
+    entry = pss_auth._load_tokens()[EMAIL]
+    entry.update({"access_token": "at_nuevo", "refresh_token": "rt_nuevo"})
+    entry["session_token"] = otra_sesion
+    with open(server.tokens_file, "w") as f:
+        json.dump({EMAIL: entry}, f)
+
+    pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
+    assert await pss_api._refresh_session_token(session_token) is False
+
+    disco = pss_auth._load_tokens()[EMAIL]
+    assert disco["access_token"] == "at_nuevo"
+    assert disco["refresh_token"] == "rt_nuevo"
+    assert disco["session_token"] == otra_sesion
+
+
+@_async_test
+async def test_circuito_no_borra_las_credenciales_de_un_login_posterior(
+        logged_in, fake_api, server):
+    """Regresión review PR #33 (hallazgo 2): un fallo de refresh OBSOLETO no
+    debe borrar en disco las credenciales que dejó un login más reciente.
+
+    El re-login ya persistió otro accessToken: borrar esas claves perdería la
+    única credencial que recupera la cuenta sin login completo.
+    """
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()
+
+    # Re-login posterior de la misma cuenta: persiste accessToken y refresh
+    # nuevos. El session_token es estable por cuenta, así que buscar por él
+    # dentro del archivo no distingue "mismo token viejo" de "token nuevo".
+    entry = pss_auth._load_tokens()[EMAIL]
+    entry["access_token"] = "at_nuevo"
+    entry["refresh_token"] = "rt_nuevo"
+    with open(server.tokens_file, "w") as f:
+        json.dump({EMAIL: entry}, f)
+
+    pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
+    assert await pss_api._refresh_session_token(session_token) is False
+
+    disco = pss_auth._load_tokens()[EMAIL]
+    assert disco["access_token"] == "at_nuevo", "el circuito borró el acceso del login nuevo"
+    assert disco["refresh_token"] == "rt_nuevo", "el circuito borró el refresh del login nuevo"
+    assert disco["session_token"] == session_token
+
+
+@_async_test
+async def test_lifespan_arranca_heartbeat_solo_a_las_sesiones_que_sobreviven(
+        logged_in, fake_api, server, monkeypatch):
+    """Regresión review PR #33 (hallazgo 5): el lifespan no ejercitaba nada.
+
+    El restore puede descartar una sesión por circuit-breaker; el lifespan debe
+    arrancar heartbeat SOLO a lo que sigue en active_sessions (no se despierta
+    una tarea que fallaría la autorización en cada ciclo) y debe apagarlas al
+    salir, para no dejar tareas colgadas.
+    """
+    session_token = logged_in["session_token"]
+
+    # El fixture autouse anula _start_heartbeat; aquí se necesita el real para
+    # comprobar qué enciende el lifespan (se restaura SOLO ese helper, no todo
+    # el monkeypatch: eso desharía también el transporte falso). _heartbeat_loop
+    # se sustituye por una corrutina inerte: ni toca la red ni deja tareas vivas.
+    pss_api._start_heartbeat = _start_heartbeat_real
+    monkeypatch.setattr(pss_api, "_heartbeat_loop", _hb_inerte)
+
+    async with pss_api._lifespan(pss_api.app):
+        assert list(pss_api._heartbeat_tasks) == [session_token], (
+            "el lifespan no arrancó el heartbeat de la sesión restaurada")
+        await asyncio.sleep(0)  # deja que la tarea arranque
+
+    # Al salir del lifespan las tareas quedan canceladas, no colgadas.
+    assert not pss_api._heartbeat_tasks, "el lifespan debe apagar sus heartbeats"
+
+
+async def _hb_inerte(session_token: str):
+    return None
+
+
+def _start_heartbeat_real(session_token: str):
+    # Copia fiel de api._start_heartbeat, sin pasar por el stub del fixture.
+    if session_token not in pss_api._heartbeat_tasks:
+        pss_api._heartbeat_tasks[session_token] = asyncio.create_task(
+            pss_api._heartbeat_loop(session_token))
+
+
+@_async_test
+async def test_lifespan_no_arranca_heartbeat_a_sesion_descartada_por_circuito(
+        logged_in, fake_api, server, monkeypatch):
+    """Misma regresión, con el circuito abierto durante el propio restore."""
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()
+    fake_api.expire_access_token(logged_in["access_token"])
+    # Contador al límite: el canje rechazado abre el circuito dentro del restore.
+    pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
+
+    # Igual que la prueba anterior: heartbeat real pero bucle inerte, y sin
+    # monkeypatch.undo() (desharía también el transporte fijo de fake_api).
+    pss_api._start_heartbeat = _start_heartbeat_real
+    monkeypatch.setattr(pss_api, "_heartbeat_loop", _hb_inerte)
+
+    async with pss_api._lifespan(pss_api.app):
+        await asyncio.sleep(0)
+        assert not pss_api._heartbeat_tasks, (
+            "el lifespan arrancó heartbeat a una sesión que el breaker ya "
+            "descartó: fallaría la autorización cada 60 s para siempre")
+        assert session_token not in pss_api.active_sessions
+
+    assert not pss_api._heartbeat_tasks

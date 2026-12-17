@@ -269,3 +269,66 @@ def test_device_login_con_error_de_red_no_es_refresh_rejected(monkeypatch):
     with pytest.raises(PssApiError) as excinfo:
         asyncio.run(auth._device_login_raw("dk", refresh_token="rt_bueno"))
     assert not isinstance(excinfo.value, RefreshTokenRejected)
+
+
+class _FakeResp:
+    """Respuesta HTTP mínima: `text()` devuelve el cuerpo fijado."""
+
+    def __init__(self, body: str):
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def text(self) -> str:
+        return self._body
+
+
+class _FakeSession:
+    def __init__(self, body: str):
+        self._body = body
+        self.closed = False
+
+    def request(self, method, url, **kwargs):
+        return _FakeResp(self._body)
+
+    async def close(self):
+        self.closed = True
+
+
+def _cliente_con_cuerpo(body: str) -> auth_module.PssHttpClient:
+    cliente = auth_module.PssHttpClient()
+    cliente._session = _FakeSession(body)  # sin red: la sesión ya está creada
+    return cliente
+
+
+def test_xml_truncado_se_convierte_en_pssapierror():
+    # El restore y los endpoints capturan PssApiError, no ET.ParseError: un
+    # ParseError escaparía y volaría la petición con un 500 sin clasificar.
+    truncado = '<UserService><UserLogin attribut'
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(_cliente_con_cuerpo(truncado).request(
+            "UserService/DeviceLogin17", method="GET"))
+    assert "truncado" in str(excinfo.value).lower()
+    assert not isinstance(excinfo.value, ET.ParseError), (
+        "un ParseError envuelto seguiría siendo ParseError para quien capture "
+        "PssApiError; debe ser un PssApiError limpio")
+
+
+def test_xml_valido_sigue_parseando_normal():
+    resp = asyncio.run(_cliente_con_cuerpo(
+        '<UserService><UserLogin UserId="7000"/></UserService>').request(
+        "UserService/DeviceLogin17", method="GET", response_root_tag="UserLogin"))
+    assert resp.root.tag == "UserService"
+    assert resp.root.find(".//UserLogin").attrib["UserId"] == "7000"
+
+
+def test_cuerpo_no_xml_sigue_dando_pssapierror():
+    # Rama previa del parser: un cuerpo vacío o que no empieza por "<" no es XML.
+    for cuerpo in ("", "no xml"):
+        with pytest.raises(PssApiError):
+            asyncio.run(_cliente_con_cuerpo(cuerpo).request(
+                "UserService/DeviceLogin17", method="GET"))

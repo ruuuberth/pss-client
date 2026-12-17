@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -22,15 +21,6 @@ class RefreshTokenRejected(PssApiError):
     # Se distingue de los errores de transporte porque la respuesta SÍ
     # llegó y es autoritativa: aquí el token está muerto de verdad.
     pass
-
-# Serializa el load-mutar-write de tokens.json. Sin él, dos sesiones (dos
-# _heartbeat_loop, o un heartbeat y el circuit-breaker) leen el mismo archivo
-# y lo reescriben completo: el segundo pisa las claves del primero.
-# shortcut: lock de proceso único; el gateway corre con un solo worker
-# (uvicorn.run sin workers). Si algún día se despliega con varios procesos,
-# esto deja de bastar: hace falta un lock de fichero (fcntl.flock) sobre
-# tokens.json, porque cada worker tendría su propio asyncio.Lock.
-_tokens_lock = asyncio.Lock()
 
 
 CHECKSUM_KEY: str = os.environ.get("PSS_CHECKSUM_KEY", "5343")
@@ -101,72 +91,77 @@ async def _save_token(email: str, device_key: str, refresh_token: str,
                       user_id: int, access_token: str = "",
                       session_token: Optional[str] = None) -> None:
     email = email.strip().lower()
-    async with _tokens_lock:
-        tokens = _load_tokens()
-        previous = tokens.get(email) or {}
-        entry = {
-            "device_key": device_key,
-            "refresh_token": refresh_token,
-            "user_id": user_id,
-            "saved_at": _to_pss_timestamp(_utc_now()),
-        }
-        if access_token:
-            entry["access_token"] = access_token
-        if session_token:
-            entry["session_token"] = session_token
-        elif (previous.get("session_token")
-              and int(previous.get("user_id") or 0) == user_id):
-            entry["session_token"] = previous["session_token"]
-        tokens[email] = entry
-        _write_tokens(tokens)
-        _log.info("[tokens] refreshToken persistido para %s", email)
+    # Sin lock a propósito: el load-mutar-write entero es SÍNCRONO (ningún
+    # await dentro), y el event loop de un solo hilo no interrumpe código
+    # sincrónico, así que dos renovaciones concurrentes no pueden intercalarse
+    # aquí. Un asyncio.Lock solo serializaría en puntos de await, así que no
+    # protegería nada; ver test_guardado_de_tokens_serializado_bajo_concurrencia.
+    # shortcut: esto depende de que todo el archivo se lea y escriba sin
+    # suspensión. Si la persistencia pasa a calcular checksums, a hacer E/S
+    # async o a escribir en varios trozos, hay que volver a la exclusión real
+    # (lock de fichero con fcntl.flock, que además cubre varios procesos).
+    tokens = _load_tokens()
+    previous = tokens.get(email) or {}
+    entry = {
+        "device_key": device_key,
+        "refresh_token": refresh_token,
+        "user_id": user_id,
+        "saved_at": _to_pss_timestamp(_utc_now()),
+    }
+    if access_token:
+        entry["access_token"] = access_token
+    if session_token:
+        entry["session_token"] = session_token
+    elif (previous.get("session_token")
+          and int(previous.get("user_id") or 0) == user_id):
+        entry["session_token"] = previous["session_token"]
+    tokens[email] = entry
+    _write_tokens(tokens)
+    _log.info("[tokens] refreshToken persistido para %s", email)
 
 
 async def _session_token_for(email: str, user_id: int) -> str:
     email = email.strip().lower()
-    async with _tokens_lock:
-        tokens = _load_tokens()
-        entry = tokens.get(email) or {}
-        token = entry.get("session_token") or ""
-        if token and int(entry.get("user_id") or 0) == user_id:
-            return token
-        token = f"sess_{user_id}_{secrets.token_urlsafe(32)}"
-        entry["user_id"] = user_id
-        entry["session_token"] = token
-        tokens[email] = entry
-        _write_tokens(tokens)
+    tokens = _load_tokens()
+    entry = tokens.get(email) or {}
+    token = entry.get("session_token") or ""
+    if token and int(entry.get("user_id") or 0) == user_id:
         return token
+    token = f"sess_{user_id}_{secrets.token_urlsafe(32)}"
+    entry["user_id"] = user_id
+    entry["session_token"] = token
+    tokens[email] = entry
+    _write_tokens(tokens)
+    return token
 
 
 async def _invalidate_session(email: str) -> None:
     email = email.strip().lower()
-    async with _tokens_lock:
-        tokens = _load_tokens()
-        entry = tokens.get(email)
-        if not entry:
-            return
-        entry.pop("session_token", None)
-        entry.pop("access_token", None)
-        _write_tokens(tokens)
+    tokens = _load_tokens()
+    entry = tokens.get(email)
+    if not entry:
+        return
+    entry.pop("session_token", None)
+    entry.pop("access_token", None)
+    _write_tokens(tokens)
 
 
 async def _limpiar_credenciales(user_id: int) -> None:
-    # Borra session_token/access_token/refresh_token de la cuenta, bajo el
-    # mismo lock que el resto de escrituras: si se hiciera fuera, dos tareas
-    # concurrentes (heartbeat, circuit-breaker, login) reescribirían el
-    # archivo completo cada una y la segunda pisaría a la primera.
-    async with _tokens_lock:
-        email = _email_for_user(user_id) or ""
-        if not email:
-            return
-        tokens = _load_tokens()
-        entry = tokens.get(email) or {}
-        changed = False
-        for key in ("session_token", "access_token", "refresh_token"):
-            if entry.pop(key, None) is not None:
-                changed = True
-        if changed:
-            _write_tokens(tokens)
+    # Borra session_token/access_token/refresh_token de la cuenta. La decisión
+    # de si esta cuenta sigue siendo la de la sesión que falló la toma el
+    # llamador (_mismo_access_token y _mismo_access_token_en_disco), que es
+    # quien tiene la sesión y el token con los que comparar.
+    email = _email_for_user(user_id) or ""
+    if not email:
+        return
+    tokens = _load_tokens()
+    entry = tokens.get(email) or {}
+    changed = False
+    for key in ("session_token", "access_token", "refresh_token"):
+        if entry.pop(key, None) is not None:
+            changed = True
+    if changed:
+        _write_tokens(tokens)
 
 
 def _email_for_user(user_id: int) -> Optional[str]:
