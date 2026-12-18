@@ -386,6 +386,15 @@ class PssAuth:
             # Un refreshToken rechazado (invalid or expired) NO es un fallo de
             # transporte: es una respuesta autoritativa de que el token murió.
             msg = (node.attrib.get("errorMessage") or "").lower()
+            # shortcut: se clasifica por la redacción en inglés del servidor
+            # ("refresh token" + "invalid"/"expired"), verificada contra la API
+            # real. Si el servidor cambiara de idioma o de texto, esto deja de
+            # detectarse y el fallo se trataría como transitorio: la sesión se
+            # conserva y se reintenta en el siguiente heartbeat, en vez de abrir
+            # el circuito. Modo de fallo conservador (no borra credenciales),
+            # pero el refreshToken muerto seguiría en disco. Para endurecerlo
+            # haría falta una señal no lingüística: errorCode 401 sin accessToken
+            # en un DeviceLogin17 con RefreshToken.
             if "refresh token" in msg and ("invalid" in msg or "expired" in msg):
                 raise RefreshTokenRejected(payload)
             raise PssApiError(payload)

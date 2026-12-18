@@ -56,6 +56,12 @@ async def _lifespan(_app: FastAPI):
             _heartbeat_tasks.clear()
         # No se tocan active_sessions ni los tokens persistidos: el proceso se
         # está apagando, pero las sesiones se restauran al arrancar.
+        # shortcut: no se espera un _refresh_session_token en vuelo (no se
+        # registran sus tareas), así que durante el apagado puede quedar una
+        # mutando active_sessions/tokens.json sin nadie esperándola. El modo de
+        # fallo es benigno (una escritura más o menos sobre un archivo que el
+        # siguiente arranque restaura igual), pero si algún día el shutdown
+        # importa de verdad, hay que rastrear también las tareas de refresh.
 
 
 app = FastAPI(title="PSS API Gateway", version="0.2.0", lifespan=_lifespan)
