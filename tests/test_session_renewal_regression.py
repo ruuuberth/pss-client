@@ -920,3 +920,48 @@ async def test_lifespan_no_arranca_heartbeat_a_sesion_descartada_por_circuito(
         assert session_token not in pss_api.active_sessions
 
     assert not pss_api._heartbeat_tasks
+
+
+@_async_test
+async def test_circuito_no_cancela_la_tarea_que_lo_abre(
+        logged_in, fake_api, server, monkeypatch):
+    """Regresión review PR #33 (quinto pase): el breaker se cancela a sí mismo.
+
+    El breaker cancelaba la tarea que lo estaba abriendo, así que el cancel
+    aterrizaba en cualquier await posterior: la limpieza se quedaba a mitad y
+    la sesión salía de memoria con el refreshToken todavía en disco.
+
+    Se comprueba que el breaker completa la limpieza y que la tarea no muere
+    por un CancelledError.
+    """
+    from pss_client import auth as pss_auth
+
+    session_token = logged_in["session_token"]
+    fake_api.expire_all_refresh_tokens()
+
+    # El canje se suspende: sin un punto de await, un cancel no podría
+    # interrumpir nada y la prueba no probaría la carrera.
+    async def canje_lento(self, device_key, refresh_token):
+        await asyncio.sleep(0.05)
+        raise pss_auth.RefreshTokenRejected("Refresh token is invalid or expired.")
+
+    monkeypatch.setattr(pss_auth.PssAuth, "refresh_access_token", canje_lento)
+    pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
+
+    async def refresher():
+        try:
+            return await pss_api._refresh_session_token(session_token)
+        except BaseException as exc:
+            return type(exc).__name__
+
+    tarea = asyncio.create_task(refresher())
+    # La tarea que pide la renovación ES la del heartbeat de esta sesión.
+    pss_api._heartbeat_tasks[session_token] = tarea
+    retorno = await tarea
+
+    assert retorno is False, f"la renovación devolvió {retorno!r}, no False"
+    assert not tarea.cancelled(), "el breaker canceló la tarea que lo abrió"
+    disco = pss_auth._load_tokens()[EMAIL]
+    assert "refresh_token" not in disco, (
+        "el cancel abortó la limpieza: el refreshToken muerto sigue en disco")
+    assert session_token not in pss_api.active_sessions
