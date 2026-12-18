@@ -377,16 +377,13 @@ class PssAuth:
                 "message": node.attrib.get("errorMessage"),
             })
             msg = (node.attrib.get("errorMessage") or "").lower()
-            # shortcut: se clasifica por la redacción en inglés del servidor
-            # ("refresh token" + "invalid"/"expired"), verificada contra la API
-            # real. Si el servidor cambiara de idioma o de texto, esto deja de
-            # detectarse y el fallo se trataría como transitorio: la sesión se
-            # conserva y se reintenta en el siguiente heartbeat, en vez de abrir
-            # el circuito. Modo de fallo conservador (no borra credenciales),
-            # pero el refreshToken muerto seguiría en disco. Para endurecerlo
-            # haría falta una señal no lingüística: errorCode 401 sin accessToken
-            # en un DeviceLogin17 con RefreshToken.
-            if "refresh token" in msg and ("invalid" in msg or "expired" in msg):
+            # Solo se llega aquí vía DeviceLogin17, y solo este camino fija
+            # RefreshToken: el canje de una sesión existente. Así que aquí un
+            # 401 sin accessToken no puede significar otra cosa que el rechazo
+            # del token. La redacción inglesa queda como heurística secundaria
+            # por si el servidor cambiara el errorCode.
+            if (node.attrib.get("errorCode") == "401"
+                    or "refresh token" in msg and ("invalid" in msg or "expired" in msg)):
                 raise RefreshTokenRejected(payload)
             raise PssApiError(payload)
         user_child = node.find(".//User")

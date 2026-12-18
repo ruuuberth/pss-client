@@ -332,3 +332,41 @@ def test_cuerpo_no_xml_sigue_dando_pssapierror():
         with pytest.raises(PssApiError):
             asyncio.run(_cliente_con_cuerpo(cuerpo).request(
                 "UserService/DeviceLogin17", method="GET"))
+
+
+def test_refresh_rechazado_con_error_code_401_sin_english_message(monkeypatch):
+    # La clasificación por redacción inglesa fallaría si el servidor cambia de
+    # idioma: el circuito nunca abriría y el refresh muerto se reintentaría
+    # para siempre. El 401 sin accessToken en un canje de RefreshToken es la
+    # señal no lingüística que cubre ese caso.
+    class _Resp:
+        root = ET.fromstring(
+            '<UserService><UserLogin errorCode="401" '
+            'errorMessage="Token de actualizacion caducado."/></UserService>')
+
+    async def _request(self, path, **kwargs):
+        return _Resp()
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(RefreshTokenRejected):
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_muerto"))
+
+
+def test_linked_account_sigue_siendo_linked_account_no_refresh_rejected(monkeypatch):
+    # Un errorCode 400 con el email en el mensaje es cuenta vinculada, no un
+    # refresh muerto: el circuito no debe abrirse por ese motivo.
+    class _Resp:
+        root = ET.fromstring(
+            '<UserService><UserLogin errorCode="400" errorMessage="user@example.com">'
+            '<User/></UserLogin></UserService>')
+
+    async def _request(self, path, **kwargs):
+        return _Resp()
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_cualquiera"))
+    assert not isinstance(excinfo.value, RefreshTokenRejected)
+    assert "linked_account" in str(excinfo.value)
