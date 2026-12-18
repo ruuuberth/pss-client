@@ -459,13 +459,11 @@ async def test_circuito_breaker_descarta_sesion_despues_de_tres_fallas(
     for _ in range(3):
         assert await pss_api._refresh_session_token(session_token) is False
 
-    # tras 3 fallos consecutivos: sesión descartada y refresh limpiado del archivo
     assert session_token not in pss_api.active_sessions
     assert session_token not in pss_api._heartbeat_tasks
     entry = pss_auth._load_tokens()[EMAIL]
     assert "refresh_token" not in entry
     assert "session_token" not in entry
-    # un intento más no resucita nada (sesión ya no existe)
     assert await pss_api._refresh_session_token(session_token) is False
 
 
@@ -477,12 +475,9 @@ async def test_restore_valida_token_y_descarta_si_no_se_renueva(
     session_token = out["session_token"]
     entry = pss_auth._load_tokens()[EMAIL]
 
-    # accessToken muerto y refresh sin redenciones: ni valida ni renueva
     fake_api.expire_access_token(entry["access_token"])
     fake_api.expire_all_refresh_tokens()
 
-    # Un único fallo de canje NO confirma que el refresh esté muerto: la sesión
-    # y el refreshToken se conservan para que el heartbeat reintente (review #33).
     assert await server.restart() == 1
     assert session_token in pss_api.active_sessions
     assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
@@ -498,7 +493,6 @@ async def test_restore_borra_refresh_solo_con_circuito_confirmado(
 
     fake_api.expire_access_token(entry["access_token"])
     fake_api.expire_all_refresh_tokens()
-    # CONTADOR ya en el límite: el siguiente fallo confirma el refresh podrido.
     pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
 
     assert await server.restart() == 0
@@ -580,7 +574,6 @@ async def test_seccion_critica_de_tokens_no_se_suspende(logged_in):
     """El motivo por el que no hace falta lock de E/S en tokens.json.
 
     _save_token lee y escribe el archivo sin ningún await por medio: si eso
-    cambiara, dos renovaciones concurrentes podrían intercalarse y pisarse.
     Este test fija esa propiedad para que un lock que no protege nada no vuelva
     a colarse (ni para quitarlo haya que adivinarlo).
     """
@@ -602,8 +595,6 @@ async def test_restore_no_se_cuelga_si_la_api_tarda(logged_in, fake_api, server,
 
     Sin el wait_for, PssHttpClient usaría su timeout por defecto de 30s y el
     arranque del gateway quedaría bloqueado (peor aún con varias sesiones).
-    Se comprueba que se pide exactamente RESTORE_VALIDATE_TIMEOUT y que un
-    TimeoutError conserva la sesión, sin dormir ni depender del reloj real.
     """
     from pss_client import auth as pss_auth
 
@@ -618,14 +609,13 @@ async def test_restore_no_se_cuelga_si_la_api_tarda(logged_in, fake_api, server,
             f"el restore debe acotar la validación a {pss_api.RESTORE_VALIDATE_TIMEOUT}s, "
             f"pidió {timeout}")
         pedidos["n"] += 1
-        coro.close()  # no se llega a ejecutar: se simula el timeout
+        coro.close()
         raise asyncio.TimeoutError
 
     monkeypatch.setattr(pss_api.asyncio, "wait_for", wait_for_falso)
 
     assert await server.restart() == 1
     assert pedidos["n"] == 1, "el timeout no se aplicó a la validación del restore"
-    # El timeout no descarta la sesión: se conserva para el reintento.
     assert session_token in pss_api.active_sessions
     assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
 
@@ -642,8 +632,6 @@ async def test_restore_no_borra_refresh_por_fallo_transitorio(logged_in, fake_ap
 
     # El fallo transitorio se inyecta EN EL CANJE (DeviceLogin17 con
     # RefreshToken), no en GetCurrentUser: si fallara en GetCurrentUser la
-    # sesión se conservaría sin llegar a probar el canje y el test no cubriría
-    # la rama que hay que probar.
     original = pss_auth.PssHttpClient.request
     canjes = {"n": 0}
 
@@ -661,7 +649,6 @@ async def test_restore_no_borra_refresh_por_fallo_transitorio(logged_in, fake_ap
     assert canjes["n"] >= 1, "el canje del refreshToken nunca se intentó: el test no prueba la rama"
 
     # Un fallo de red NO descarta la sesión: se conserva para que el heartbeat
-    # reintente (y la sesión restaurada sigue viva).
     assert session_token in pss_api.active_sessions, (
         "un fallo de red descartó una sesión que sigue siendo válida")
     assert pss_api._refresh_fails == {}, (
@@ -680,8 +667,7 @@ async def test_fallo_al_persistir_no_abre_el_circuito(logged_in, fake_api, serve
 
     session_token = logged_in["session_token"]
 
-    # Disco lleno / solo-lectura: el canje del refreshToken es válido, pero
-    # _save_token no puede escribir. No debe contar como fallo del refresh.
+    # Disco lleno / solo-lectura: el canje es válido pero no se persiste.
     def _write_tokens_roto(tokens):
         raise OSError("disco lleno")
 
@@ -690,7 +676,6 @@ async def test_fallo_al_persistir_no_abre_el_circuito(logged_in, fake_api, serve
     for _ in range(pss_api.CIRCUIT_REFRESH_MAX + 1):
         assert await pss_api._refresh_session_token(session_token) is True
 
-    # El circuito nunca se abrió: la sesión sigue viva y con el token nuevo.
     assert session_token in pss_api.active_sessions
     assert pss_api.active_sessions[session_token].access_token != logged_in["access_token"]
     assert pss_api._refresh_fails == {}
@@ -701,8 +686,7 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
     """Regresión: el restore valida en paralelo pero ACOTADO.
 
     Validar en serie multiplicaba el timeout por el número de sesiones; sin
-    límite, el arranque abriría todas las conexiones a la vez. El semáforo
-    mantiene el arranque paralelo y con tope.
+    El semáforo mantiene el arranque paralelo y con tope.
     """
     from pss_client import auth as pss_auth
 
@@ -722,12 +706,10 @@ async def test_restore_acota_la_concurrencia_de_validacion(logged_in, fake_api, 
             return await original(self, path, method=method, json_body=json_body,
                                   response_root_tag=response_root_tag, **params)
         # El contador se marca al ENTRAR y al salir: si el restore es en serie
-        # nunca se solapan, y si no hay semáforo entran todas a la vez.
         simultaneas["n"] += 1
         simultaneas["max"] = max(simultaneas["max"], simultaneas["n"])
         try:
             # Cedemos el control para que las demás tareas puedan entrar: sin
-            # este punto las corrutinas no se intercalan y no se observa nada.
             await asyncio.sleep(0)
             return await original(self, path, method=method, json_body=json_body,
                                   response_root_tag=response_root_tag, **params)
@@ -762,11 +744,9 @@ async def test_bug_inesperado_no_borra_credenciales(logged_in, fake_api, server,
     monkeypatch.setattr(pss_auth.PssAuth, "refresh_access_token", _roto)
 
     # Un bug de programación se propaga: tragarlo dejaría la sesión en un
-    # estado que nadie depura.
     with pytest.raises(AttributeError):
         await pss_api._refresh_session_token(session_token)
 
-    # Ni circuito abierto ni contador incrementado ni credenciales tocadas.
     assert session_token in pss_api.active_sessions
     assert "refresh_token" in pss_auth._load_tokens()[EMAIL]
 
@@ -775,8 +755,7 @@ async def test_bug_inesperado_no_borra_credenciales(logged_in, fake_api, server,
 async def test_circuito_limpia_las_credenciales_de_la_sesion_descarta(logged_in, fake_api, server):
     """Regresión: el circuito limpia de disco lo que descarta de memoria.
 
-    Antes el breaker vaciaba session/access/refresh del email sin comprobar qué
-    sesión era: con un re-login posterior borraba las credenciales NUEVAS.
+    El breaker no debe borrar credenciales de un login posterior.
     """
     from pss_client import auth as pss_auth
 
@@ -800,7 +779,6 @@ async def test_circuito_no_borra_credenciales_de_un_login_posterior_con_otro_ses
 
     Si el re-login persistió un session_token NUEVO (el caso real de "el juego
     fuerza el login desde el móvil"), la entrada en disco ya no lleva el token
-    que está fallando. Un limpiador que busque por sesión no encuentra nada,
     pero NO debe borrar las credenciales nuevas por eso.
     """
     from pss_client import auth as pss_auth
@@ -841,8 +819,7 @@ async def test_circuito_no_borra_las_credenciales_de_un_login_posterior(
     fake_api.expire_all_refresh_tokens()
 
     # Re-login posterior de la misma cuenta: persiste accessToken y refresh
-    # nuevos. El session_token es estable por cuenta, así que buscar por él
-    # dentro del archivo no distingue "mismo token viejo" de "token nuevo".
+    # nuevos, así que buscar por session_token no distingue token viejo de nuevo.
     entry = pss_auth._load_tokens()[EMAIL]
     entry["access_token"] = "at_nuevo"
     entry["refresh_token"] = "rt_nuevo"
@@ -870,10 +847,9 @@ async def test_lifespan_arranca_heartbeat_solo_a_las_sesiones_que_sobreviven(
     """
     session_token = logged_in["session_token"]
 
-    # El fixture autouse anula _start_heartbeat; aquí se necesita el real para
-    # comprobar qué enciende el lifespan (se restaura SOLO ese helper, no todo
-    # el monkeypatch: eso desharía también el transporte falso). _heartbeat_loop
-    # se sustituye por una corrutina inerte: ni toca la red ni deja tareas vivas.
+    # El fixture autouse anula _start_heartbeat: aquí se necesita el real, así que
+    # se restaura SOLO ese helper (monkeypatch.undo() desharía también el
+    # transporte fijo de fake_api).
     pss_api._start_heartbeat = _start_heartbeat_real
     monkeypatch.setattr(pss_api, "_heartbeat_loop", _hb_inerte)
 
@@ -882,7 +858,6 @@ async def test_lifespan_arranca_heartbeat_solo_a_las_sesiones_que_sobreviven(
             "el lifespan no arrancó el heartbeat de la sesión restaurada")
         await asyncio.sleep(0)  # deja que la tarea arranque
 
-    # Al salir del lifespan las tareas quedan canceladas, no colgadas.
     assert not pss_api._heartbeat_tasks, "el lifespan debe apagar sus heartbeats"
 
 
@@ -891,7 +866,7 @@ async def _hb_inerte(session_token: str):
 
 
 def _start_heartbeat_real(session_token: str):
-    # Copia fiel de api._start_heartbeat, sin pasar por el stub del fixture.
+
     if session_token not in pss_api._heartbeat_tasks:
         pss_api._heartbeat_tasks[session_token] = asyncio.create_task(
             pss_api._heartbeat_loop(session_token))
@@ -904,7 +879,6 @@ async def test_lifespan_no_arranca_heartbeat_a_sesion_descartada_por_circuito(
     session_token = logged_in["session_token"]
     fake_api.expire_all_refresh_tokens()
     fake_api.expire_access_token(logged_in["access_token"])
-    # Contador al límite: el canje rechazado abre el circuito dentro del restore.
     pss_api._refresh_fails[session_token] = pss_api.CIRCUIT_REFRESH_MAX - 1
 
     # Igual que la prueba anterior: heartbeat real pero bucle inerte, y sin
@@ -929,7 +903,7 @@ async def test_circuito_no_cancela_la_tarea_que_lo_abre(
 
     El breaker cancelaba la tarea que lo estaba abriendo, así que el cancel
     aterrizaba en cualquier await posterior: la limpieza se quedaba a mitad y
-    la sesión salía de memoria con el refreshToken todavía en disco.
+    la sesión salía de memoria con el refreshToken en disco.
 
     Se comprueba que el breaker completa la limpieza y que la tarea no muere
     por un CancelledError.

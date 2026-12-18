@@ -34,9 +34,6 @@ logger = logging.getLogger("pss_client.api")
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    # Solo se revive lo que sigue en active_sessions: si el breaker descartó
-    # una sesión durante el restore, ya no está aquí y no se le arranca
-    # heartbeat (que fallaría la autorización en cada ciclo).
     n = await _restore_sessions()
     for token in list(active_sessions):
         _start_heartbeat(token)
@@ -45,17 +42,12 @@ async def _lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        # Apagar los heartbeats que este lifespan encendió: si no, las tareas
-        # quedan pendientes al cerrar el servidor (y en los tests que ejercitan
-        # el lifespan quedan colgadas).
         tareas = list(_heartbeat_tasks.items())
         if tareas:
             for _, task in tareas:
                 task.cancel()
             await asyncio.gather(*(t for _, t in tareas), return_exceptions=True)
             _heartbeat_tasks.clear()
-        # No se tocan active_sessions ni los tokens persistidos: el proceso se
-        # está apagando, pero las sesiones se restauran al arrancar.
         # shortcut: no se espera un _refresh_session_token en vuelo (no se
         # registran sus tareas), así que durante el apagado puede quedar una
         # mutando active_sessions/tokens.json sin nadie esperándola. El modo de
@@ -111,11 +103,8 @@ RESTORE_MAX_CONCURRENCIA = 5
 
 
 async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
-    # Valida barato el token restaurado con GetCurrentUser antes de revivir la sesión.
-    # errorMessage de autorización -> el accessToken está muerto: intentar renovar;
-    # fallo de red/timeout -> se conserva la sesión y el heartbeat la renueva
-    # reactivamente al primer ciclo (nunca se pierde una sesión por la red).
-    # CancelledError se propaga: cancelar es distinto de fallar.
+    # Un fallo de red/timeout conserva la sesión: nunca se pierde una sesión
+    # válida porque el arranque pillara la red caída.
     http = PssHttpClient()
     try:
         try:
@@ -135,7 +124,6 @@ async def _validar_sesion_restaurada(access_token: str, session_token: str, uid:
         except (PssApiError, aiohttp.ClientError) as exc:
             if isinstance(exc, PssApiError) and "authorize access token" in str(exc).lower():
                 return await _refresh_session_token(session_token)
-            # error no-de-autorización o de transporte: conserva la sesión
             logger.warning("[startup] validación de user %s no concluyente (%r) — sesión conservada",
                            uid, exc)
             return True
@@ -153,17 +141,12 @@ async def _restore_sessions() -> int:
         session_token = t.get("session_token") or ""
         if not (at and uid and session_token):
             continue
-        # Se registra para que _refresh_session_token (que lee la sesión dentro
-        # del lock) pueda renovar si el accessToken restaurado ya murió.
         active_sessions[session_token] = UserLogin(
             access_token=at, user_id=uid,
             previous_last_login_date=None, raw={})
         pendientes.append((session_token, at, uid))
     if not pendientes:
         return 0
-    # En paralelo, pero acotado: validar en serie multiplicaría el timeout por
-    # el número de sesiones, y sin límite se abrirían todas las conexiones a la
-    # vez en el arranque. El semáforo mantiene el arranque acotado en peor caso.
     semaforo = asyncio.Semaphore(RESTORE_MAX_CONCURRENCIA)
 
     async def _validar_con_semaforo(at, session_token, uid):
@@ -187,9 +170,6 @@ async def _restore_sessions() -> int:
             logger.warning("[startup] sesión no validada user=%s — se conserva para "
                            "reintento (fallo transitorio)", uid)
         else:
-            # El breaker ya la descartó de memoria Y ya limpió sus credenciales
-            # en disco (con la guarda de no pisar un login más reciente):
-            # borrarlas otra vez aquí pisaría justo esas credenciales nuevas.
             logger.warning("[startup] sesión descartada al arrancar user=%s (token no renovable)", uid)
     if restored:
         logger.info("[startup] %d sesión(es) restaurada(s) al arrancar", restored)
@@ -206,10 +186,6 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
 
 async def _abrir_circuito_refresh(session_token: str, user_id: int,
                                  access_token: str = "") -> None:
-    # Circuit-breaker: tras N fallos consecutivos de renovación, se considera
-    # el refresh podrido. Se elimina la sesión en activo y su refresh del
-    # archivo de tokens para romper el loop infinito de warnings; solo el
-    # login de email+password recupera la cuenta.
     if access_token and not _mismo_access_token(session_token, access_token):
         # Un login de la misma cuenta reemplazó la sesión mientras el canje
         # viejo fallaba: ese fallo no debe borrar la sesión nueva.
@@ -295,8 +271,6 @@ async def _refresh_session_token(session_token: str) -> bool:
             # vuelve.
             logger.warning("[refresh] fallo transitorio renovando token de user %s: %r",
                            login.user_id, exc)
-            # No es un fallo del token: la sesión se conserva para que el
-            # heartbeat reintente cuando el servidor vuelva.
             return False
         except Exception as exc:
             # Bug inesperado (AttributeError, KeyError...): NO es señal de que
@@ -311,8 +285,6 @@ async def _refresh_session_token(session_token: str) -> bool:
 
 
 async def _fallo_refresh(session_token: str, user_id: int, access_token: str = "") -> bool:
-    # Cuenta un fallo CONFIRMADO del refreshToken y abre el circuito al
-    # llegar al límite. Los fallos de transporte no pasan por aquí.
     _refresh_fails[session_token] = _refresh_fails.get(session_token, 0) + 1
     if _refresh_fails[session_token] >= CIRCUIT_REFRESH_MAX:
         await _abrir_circuito_refresh(session_token, user_id, access_token)
@@ -320,9 +292,6 @@ async def _fallo_refresh(session_token: str, user_id: int, access_token: str = "
 
 
 def _mismo_access_token(session_token: str, access_token: str) -> bool:
-    # ¿La sesión sigue siendo la misma con la que empezó el refresher? Si un
-    # login de la misma cuenta reemplazó la sesión, el fallo del canje viejo
-    # no debe borrar la nueva.
     login = active_sessions.get(session_token)
     return login is not None and login.access_token == access_token
 

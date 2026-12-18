@@ -17,9 +17,6 @@ _log = logging.getLogger("pss_client.auth")
 
 
 class RefreshTokenRejected(PssApiError):
-    # El servidor rechazó el canje del refreshToken (invalid or expired).
-    # Se distingue de los errores de transporte porque la respuesta SÍ
-    # llegó y es autoritativa: aquí el token está muerto de verdad.
     pass
 
 
@@ -91,11 +88,6 @@ async def _save_token(email: str, device_key: str, refresh_token: str,
                       user_id: int, access_token: str = "",
                       session_token: Optional[str] = None) -> None:
     email = email.strip().lower()
-    # Sin lock a propósito: el load-mutar-write entero es SÍNCRONO (ningún
-    # await dentro), y el event loop de un solo hilo no interrumpe código
-    # sincrónico, así que dos renovaciones concurrentes no pueden intercalarse
-    # aquí. Un asyncio.Lock solo serializaría en puntos de await, así que no
-    # protegería nada; ver test_guardado_de_tokens_serializado_bajo_concurrencia.
     # shortcut: esto depende de que todo el archivo se lea y escriba sin
     # suspensión. Si la persistencia pasa a calcular checksums, a hacer E/S
     # async o a escribir en varios trozos, hay que volver a la exclusión real
@@ -147,10 +139,6 @@ async def _invalidate_session(email: str) -> None:
 
 
 async def _limpiar_credenciales(user_id: int) -> None:
-    # Borra session_token/access_token/refresh_token de la cuenta. La decisión
-    # de si esta cuenta sigue siendo la de la sesión que falló la toma el
-    # llamador (_mismo_access_token y _mismo_access_token_en_disco), que es
-    # quien tiene la sesión y el token con los que comparar.
     # shortcut: borra por user_id, no por session_token. Sirve porque el
     # gateway solo tiene UNA sesión por cuenta (_session_token_for devuelve un
     # token estable por email+user_id). Si algún día se admite multi-sesión por
@@ -388,8 +376,6 @@ class PssAuth:
                 "error_code": node.attrib.get("errorCode"),
                 "message": node.attrib.get("errorMessage"),
             })
-            # Un refreshToken rechazado (invalid or expired) NO es un fallo de
-            # transporte: es una respuesta autoritativa de que el token murió.
             msg = (node.attrib.get("errorMessage") or "").lower()
             # shortcut: se clasifica por la redacción en inglés del servidor
             # ("refresh token" + "invalid"/"expired"), verificada contra la API
