@@ -151,6 +151,11 @@ async def _limpiar_credenciales(user_id: int) -> None:
     # de si esta cuenta sigue siendo la de la sesión que falló la toma el
     # llamador (_mismo_access_token y _mismo_access_token_en_disco), que es
     # quien tiene la sesión y el token con los que comparar.
+    # shortcut: borra por user_id, no por session_token. Sirve porque el
+    # gateway solo tiene UNA sesión por cuenta (_session_token_for devuelve un
+    # token estable por email+user_id). Si algún día se admite multi-sesión por
+    # cuenta (dos dispositivos), esto borraría la sesión buena: habría que
+    # limpiar por session_token.
     email = _email_for_user(user_id) or ""
     if not email:
         return
