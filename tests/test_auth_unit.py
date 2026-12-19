@@ -14,6 +14,7 @@ from pss_client.auth import (
     DEVICE_TYPE_ANDROID,
     SAVY_CHECKSUM,
     PssAuth,
+    RefreshTokenRejected,
     UserLogin,
     _session_token_for,
     _to_pss_timestamp,
@@ -91,18 +92,18 @@ def test_to_pss_timestamp_formato():
 
 
 def test_session_token_aleatorio_persistido_y_estable(fake_tokens_file):
-    token = _session_token_for("Mail@Example.com", 42)
+    token = asyncio.run(_session_token_for("Mail@Example.com", 42))
     assert token.startswith("sess_42_")
-    assert _session_token_for("  mail@example.com ", 42) == token
+    assert asyncio.run(_session_token_for("  mail@example.com ", 42)) == token
     saved = json.loads(fake_tokens_file.read_text())
     assert saved["mail@example.com"]["session_token"] == token
     derivable = f"sess_42_{uuid5(NAMESPACE_URL, 'pss-client:session:mail@example.com')}"
     assert token != derivable
-    assert _session_token_for("otra@example.com", 43) != token
+    assert asyncio.run(_session_token_for("otra@example.com", 43)) != token
 
 
 def test_tokens_file_permisos_restrictivos(fake_tokens_file):
-    _session_token_for("mail@example.com", 42)
+    asyncio.run(_session_token_for("mail@example.com", 42))
     assert stat.S_IMODE(fake_tokens_file.stat().st_mode) == 0o600
 
 
@@ -232,3 +233,140 @@ def test_email_password_login_credenciales_incorrectas(fake_tokens_file, fixed_n
     with pytest.raises(PssApiError, match="contrase"):
         asyncio.run(auth.email_password_login("user@example.com", "mal"))
     assert not fake_tokens_file.exists()
+
+
+def test_refresh_token_rejected_es_subclase_de_pssapierror():
+    assert issubclass(RefreshTokenRejected, PssApiError)
+
+
+def test_device_login_con_refresh_rechazado_lanza_refresh_token_rejected(monkeypatch):
+    # PSS rechaza el canje con errorCode 401 y SIN accessToken: es una
+    # respuesta autoritativa de que el refreshToken murió, no un fallo de
+    # transporte. Debe distinguirse para no borrar credenciales por fallos
+    # transitorios (issue #9).
+    class _Resp:
+        root = ET.fromstring(
+            '<UserService><UserLogin errorCode="401" '
+            'errorMessage="Refresh token is invalid or expired.">'
+            '<User Id="7000" Name="Ada"/></UserLogin></UserService>')
+
+    async def _request(self, path, **kwargs):
+        return _Resp()
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(RefreshTokenRejected):
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_muerto"))
+
+
+def test_device_login_con_error_de_red_no_es_refresh_rejected(monkeypatch):
+    # Un error de transporte NO debe clasificarse como refresh rechazado.
+    async def _request(self, path, **kwargs):
+        raise PssApiError("Respuesta no-XML de UserService: nada")
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_bueno"))
+    assert not isinstance(excinfo.value, RefreshTokenRejected)
+
+
+class _FakeResp:
+    """Respuesta HTTP mínima: `text()` devuelve el cuerpo fijado."""
+
+    def __init__(self, body: str):
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def text(self) -> str:
+        return self._body
+
+
+class _FakeSession:
+    def __init__(self, body: str):
+        self._body = body
+        self.closed = False
+
+    def request(self, method, url, **kwargs):
+        return _FakeResp(self._body)
+
+    async def close(self):
+        self.closed = True
+
+
+def _cliente_con_cuerpo(body: str) -> auth_module.PssHttpClient:
+    cliente = auth_module.PssHttpClient()
+    cliente._session = _FakeSession(body)  # sin red: la sesión ya está creada
+    return cliente
+
+
+def test_xml_truncado_se_convierte_en_pssapierror():
+    # El restore y los endpoints capturan PssApiError, no ET.ParseError: un
+    # ParseError escaparía y volaría la petición con un 500 sin clasificar.
+    truncado = '<UserService><UserLogin attribut'
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(_cliente_con_cuerpo(truncado).request(
+            "UserService/DeviceLogin17", method="GET"))
+    assert "truncado" in str(excinfo.value).lower()
+    assert not isinstance(excinfo.value, ET.ParseError), (
+        "un ParseError envuelto seguiría siendo ParseError para quien capture "
+        "PssApiError; debe ser un PssApiError limpio")
+
+
+def test_xml_valido_sigue_parseando_normal():
+    resp = asyncio.run(_cliente_con_cuerpo(
+        '<UserService><UserLogin UserId="7000"/></UserService>').request(
+        "UserService/DeviceLogin17", method="GET", response_root_tag="UserLogin"))
+    assert resp.root.tag == "UserService"
+    assert resp.root.find(".//UserLogin").attrib["UserId"] == "7000"
+
+
+def test_cuerpo_no_xml_sigue_dando_pssapierror():
+    # Rama previa del parser: un cuerpo vacío o que no empieza por "<" no es XML.
+    for cuerpo in ("", "no xml"):
+        with pytest.raises(PssApiError):
+            asyncio.run(_cliente_con_cuerpo(cuerpo).request(
+                "UserService/DeviceLogin17", method="GET"))
+
+
+def test_refresh_rechazado_con_error_code_401_sin_english_message(monkeypatch):
+    # La clasificación por redacción inglesa fallaría si el servidor cambia de
+    # idioma: el circuito nunca abriría y el refresh muerto se reintentaría
+    # para siempre. El 401 sin accessToken en un canje de RefreshToken es la
+    # señal no lingüística que cubre ese caso.
+    class _Resp:
+        root = ET.fromstring(
+            '<UserService><UserLogin errorCode="401" '
+            'errorMessage="Token de actualizacion caducado."/></UserService>')
+
+    async def _request(self, path, **kwargs):
+        return _Resp()
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(RefreshTokenRejected):
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_muerto"))
+
+
+def test_linked_account_sigue_siendo_linked_account_no_refresh_rejected(monkeypatch):
+    # Un errorCode 400 con el email en el mensaje es cuenta vinculada, no un
+    # refresh muerto: el circuito no debe abrirse por ese motivo.
+    class _Resp:
+        root = ET.fromstring(
+            '<UserService><UserLogin errorCode="400" errorMessage="user@example.com">'
+            '<User/></UserLogin></UserService>')
+
+    async def _request(self, path, **kwargs):
+        return _Resp()
+
+    monkeypatch.setattr(auth_module.PssHttpClient, "request", _request)
+    auth = auth_module.PssAuth()
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(auth._device_login_raw("dk", refresh_token="rt_cualquiera"))
+    assert not isinstance(excinfo.value, RefreshTokenRejected)
+    assert "linked_account" in str(excinfo.value)

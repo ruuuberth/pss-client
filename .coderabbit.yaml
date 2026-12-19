@@ -1,0 +1,74 @@
+# CodeRabbit — revisor automático de PRs (IA) para este repo.
+# Docs: https://docs.coderabbit.ai/reference/configuration
+language: es
+# NOTA sobre path_filters: tokens.json vive en ~/.pss-client/ (fuera del repo),
+# no en el árbol de trabajo. El filtro no oculta nada del análisis: solo evita
+# que, si alguien comitea uno por error, sus tokens se filtren al revisor.
+
+reviews:
+  profile: "assertive"
+  high_level_summary: true
+  review_status: true
+  sequence_diagrams: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "develop"
+  path_filters:
+    - "!**/*.log"
+    - "!**/pss-client.log"
+    - "!**/tokens.json"
+  path_instructions:
+    - path: "pss_client/auth.py"
+      instructions: |
+        Núcleo de inicio de sesión de Pixel Starships: checksums (create_checksum),
+        persistencia de tokens en ~/.pss-client/tokens.json y el login en 3 pasos.
+        Revisa con máximo rigor:
+        - Cualquier cambio en checksums, timeslots o cabeceras de DeviceLogin17/Authorize4.
+        - Que la persistencia nunca escriba refresh_token/session_token/access_token fuera del archivo.
+        - Los números de versión de clientDateTime/clientVersion y severidad de los errorMessage.
+        - Que los errores del flujo (errorCode 400/445/linked_account) no se traguen silencio.
+    - path: "pss_client/api.py"
+      instructions: |
+        Gateway FastAPI: sesiones en memoria, heartbeats (60 s), renovación del accessToken
+        (proactiva a los 45 min, reactiva al fallar) y circuit-breaker del refresh.
+        Revisa con máximo rigor:
+        - Race conditions entre el heartbeat, la renovación y el logout (active_sessions).
+        - Que el circuit-breaker solo borre la sesión tras fallos consecutivos, y que
+          un fallo de una sesión ya reemplazada por un login más reciente no borre
+          las credenciales nuevas (ni cancele la tarea que lo abrió).
+        - Que un restore ciego no reviva tokens muertos.
+        - Que el contrato REST (401 con detail.reason == "session_expired", errores
+          400/500 con detail) no cambie sin actualizar docs/API.md.
+    - path: "pss_client/ship.py"
+      instructions: |
+        Parsers XML (dataclasses con from_xml) y reglas de dominio derivadas de la
+        API, no inventadas. Revisa:
+        - Atributos XML con la capitalización exacta del juego (BattleCharacterHp,
+          CharacterName, RoomDesignId...), no simplificados.
+        - Que los numéricos vacíos se normalicen con "or 0" y que un XML malformado
+          o un diseño desconocido no tumben el parseo completo.
+        - Que todo valor derivado esté justificado en docs/REVERSE-ENGINEERING.md.
+    - path: "pss_client/designs.py"
+      instructions: |
+        Catálogo de diseños (~13.5 MB en base64(gzip(XML))) y fórmulas de stats
+        desensambladas: stat_for_level y max_hp_for. Revisa:
+        - Que el redondeo de max_hp coincida con el cliente real (tests/test_ship.py).
+        - Que capacity no usable o no finita degrade a 0 sin excepción.
+        - Que la caché del catálogo no cruce datos entre usuarios.
+    - path: "frontend/index.html"
+      instructions: |
+        Dashboard vanilla JS de un solo archivo (sin build step). Revisa:
+        - Los colores deben salir de las variables CSS de :root.
+        - Las filas de <tbody> se construyen con el helper row().
+        - Todo texto servidor que acabe en innerHTML debe ir escapado (escapeHtml).
+        - El reloj de inmunidad debe elegir el estado por la fecha, no por el flag "active".
+    - path: "tests/test_session_renewal_regression.py"
+      instructions: |
+        Pruebas de regresión de la vida de sesiones (issue #5, issue #9). Cada prueba
+        debe ejecutarse sin red contra transporte fake, con TOKENS_FILE redirigido por
+        el fixture autouse de conftest.py. Revisa:
+        - Que las nuevas pruebas cubran el caso del bug y también la rama nueva.
+        - Que no se introduzcan sleeps ni dependencias del reloj real.
+        - Que si FakeServer.restart cambia a async, todos sus callers lo awaiten.

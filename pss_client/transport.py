@@ -81,7 +81,14 @@ class PssHttpClient:
             _log.error("[transport] respuesta no-XML de %s: %r", path, data[:300])
             raise PssApiError(f"Respuesta no-XML de {path}: {data[:200]!r}")
 
-        root = ET.fromstring(data)
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError as exc:
+            # XML que empieza bien pero está truncado (respuesta cortada a
+            # mitad): sin esto el ParseError escapa a los llamadores, que solo
+            # capturan PssApiError.
+            _log.error("[transport] XML truncado de %s: %r", path, data[:200])
+            raise PssApiError(f"XML truncado de {path}: {exc}") from exc
         if root.tag.startswith("{http://www.w3.org/1999/xhtml}html"):
             raise PssApiError(f"Error del servidor en {path}: {data[:200]!r}")
         err = root.attrib.get("errorMessage")
