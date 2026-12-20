@@ -2,7 +2,7 @@ import logging
 import math
 import sys
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -205,6 +205,8 @@ async def _abrir_circuito_refresh(session_token: str, user_id: int,
         # Nunca se cancela la tarea que abrió el circuito: su cancelación
         # llegaría en cualquier await posterior y abortaría la limpieza.
         task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
     _session_refresh_locks.pop(session_token, None)
     _refresh_fails.pop(session_token, None)
     await _limpiar_credenciales(user_id)
@@ -455,6 +457,8 @@ async def logout(req: SessionRequest):
     task = _heartbeat_tasks.pop(req.session_token, None)
     if task is not None:
         task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
     _session_refresh_locks.pop(req.session_token, None)
     if login is not None:
         from pss_client.auth import _email_for_user, _invalidate_session

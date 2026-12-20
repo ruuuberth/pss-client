@@ -48,7 +48,7 @@ reviews:
         - Atributos XML con la capitalización exacta del juego (BattleCharacterHp,
           CharacterName, RoomDesignId...), no simplificados.
         - Que los numéricos vacíos se normalicen con "or 0" y que un XML malformado
-          o un diseño desconocido no tumben el parseo completo.
+          o un diseño desconocido no interrumpa el parseo del resto del documento.
         - Que todo valor derivado esté justificado en docs/REVERSE-ENGINEERING.md.
     - path: "pss_client/designs.py"
       instructions: |
