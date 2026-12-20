@@ -16,6 +16,10 @@ from .transport import PssApiError, PssHttpClient
 _log = logging.getLogger("pss_client.auth")
 
 
+class RefreshTokenRejected(PssApiError):
+    pass
+
+
 CHECKSUM_KEY: str = os.environ.get("PSS_CHECKSUM_KEY", "5343")
 SAVY_CHECKSUM: str = os.environ.get("PSS_SAVY_CHECKSUM", "Savvy!s0d@")
 
@@ -80,10 +84,14 @@ def _write_tokens(tokens: dict[str, dict]) -> None:
     os.chmod(TOKENS_FILE, 0o600)
 
 
-def _save_token(email: str, device_key: str, refresh_token: str,
-                user_id: int, access_token: str = "",
-                session_token: Optional[str] = None) -> None:
+async def _save_token(email: str, device_key: str, refresh_token: str,
+                      user_id: int, access_token: str = "",
+                      session_token: Optional[str] = None) -> None:
     email = email.strip().lower()
+    # shortcut: esto depende de que todo el archivo se lea y escriba sin
+    # suspensión. Si la persistencia pasa a calcular checksums, a hacer E/S
+    # async o a escribir en varios trozos, hay que volver a la exclusión real
+    # (lock de fichero con fcntl.flock, que además cubre varios procesos).
     tokens = _load_tokens()
     previous = tokens.get(email) or {}
     entry = {
@@ -104,7 +112,7 @@ def _save_token(email: str, device_key: str, refresh_token: str,
     _log.info("[tokens] refreshToken persistido para %s", email)
 
 
-def _session_token_for(email: str, user_id: int) -> str:
+async def _session_token_for(email: str, user_id: int) -> str:
     email = email.strip().lower()
     tokens = _load_tokens()
     entry = tokens.get(email) or {}
@@ -119,7 +127,7 @@ def _session_token_for(email: str, user_id: int) -> str:
     return token
 
 
-def _invalidate_session(email: str) -> None:
+async def _invalidate_session(email: str) -> None:
     email = email.strip().lower()
     tokens = _load_tokens()
     entry = tokens.get(email)
@@ -128,6 +136,25 @@ def _invalidate_session(email: str) -> None:
     entry.pop("session_token", None)
     entry.pop("access_token", None)
     _write_tokens(tokens)
+
+
+async def _limpiar_credenciales(user_id: int) -> None:
+    # shortcut: borra por user_id, no por session_token. Sirve porque el
+    # gateway solo tiene UNA sesión por cuenta (_session_token_for devuelve un
+    # token estable por email+user_id). Si algún día se admite multi-sesión por
+    # cuenta (dos dispositivos), esto borraría la sesión buena: habría que
+    # limpiar por session_token.
+    email = _email_for_user(user_id) or ""
+    if not email:
+        return
+    tokens = _load_tokens()
+    entry = tokens.get(email) or {}
+    changed = False
+    for key in ("session_token", "access_token", "refresh_token"):
+        if entry.pop(key, None) is not None:
+            changed = True
+    if changed:
+        _write_tokens(tokens)
 
 
 def _email_for_user(user_id: int) -> Optional[str]:
@@ -193,7 +220,7 @@ class PssAuth:
                 uid0 = int(step0.attrib.get("UserId", "0") or 0)
                 if at0 and uid0:
                     _log.info("[email-password-flow] paso0 LOGIN DIRECTO UserId=%s (refresh persistido)", uid0)
-                    _save_token(email, saved.get("device_key") or device_key,
+                    await _save_token(email, saved.get("device_key") or device_key,
                                 saved["refresh_token"], uid0, access_token=at0)
                     return UserLogin(
                         access_token=at0,
@@ -257,7 +284,7 @@ class PssAuth:
             _log.info("[email-password-flow] paso2 LOGIN OK UserId=%s (refresh=%s)",
                       user_id, bool(refresh))
             if refresh:
-                _save_token(email, device_key, refresh, user_id)
+                await _save_token(email, device_key, refresh, user_id)
         else:
             err = node.attrib.get("errorMessage") or "Authorize falló"
             _log.warning("[email-password-flow] paso2 FALLO errorMessage=%r errorCode=%r",
@@ -274,7 +301,7 @@ class PssAuth:
                 _log.info("[email-password-flow] paso3 DeviceLogin17(refresh) UserId=%s token=%s...",
                           uid3, at3[:8])
                 if at3 and uid3 == user_id:
-                    _save_token(email, device_key, refresh, user_id, access_token=at3)
+                    await _save_token(email, device_key, refresh, user_id, access_token=at3)
                     return UserLogin(
                         access_token=at3,
                         user_id=uid3,
@@ -287,7 +314,7 @@ class PssAuth:
 
         fallback_token = node.attrib.get("accessToken") or refresh
         if refresh:
-            _save_token(email, device_key, refresh, user_id, access_token=fallback_token)
+            await _save_token(email, device_key, refresh, user_id, access_token=fallback_token)
         return UserLogin(
             access_token=fallback_token,
             user_id=user_id,
@@ -344,11 +371,21 @@ class PssAuth:
         if node is None:
             raise PssApiError(f"DeviceLogin17 sin <UserLogin>: {resp.root.attrib}")
         if not node.attrib.get("accessToken"):
-            raise PssApiError(json.dumps({
+            payload = json.dumps({
                 "reason": "linked_account",
                 "error_code": node.attrib.get("errorCode"),
                 "message": node.attrib.get("errorMessage"),
-            }))
+            })
+            msg = (node.attrib.get("errorMessage") or "").lower()
+            # Solo se llega aquí vía DeviceLogin17, y solo este camino fija
+            # RefreshToken: el canje de una sesión existente. Así que aquí un
+            # 401 sin accessToken no puede significar otra cosa que el rechazo
+            # del token. La redacción inglesa queda como heurística secundaria
+            # por si el servidor cambiara el errorCode.
+            if (node.attrib.get("errorCode") == "401"
+                    or "refresh token" in msg and ("invalid" in msg or "expired" in msg)):
+                raise RefreshTokenRejected(payload)
+            raise PssApiError(payload)
         user_child = node.find(".//User")
         if user_child is not None:
             for k, v in user_child.attrib.items():

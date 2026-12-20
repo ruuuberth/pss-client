@@ -42,6 +42,14 @@ Cliente no oficial de Pixel Starships: backend Python (`aiohttp` + XML), gateway
 - `ListAllStaticDesigns`/`ListAllDynamicDesigns` devuelven `base64(gzip(XML))`, no XML directo. Hay que obtener primero las versiones con `GetLatestVersion4`: versiones en 0 producen un catálogo vacío. El catálogo estático pesa unos 13.5 MB y se cachea por proceso.
 - `Shield=0` fuera de batalla es normal; la protección persistente es `ImmunityDate` (UTC) y el máximo se deriva de salas Shield. `Ship.Hp` representa daño pendiente de reparar.
 
+## Revisión automática de PRs (CodeRabbit)
+
+`.coderabbit.yaml` configura al revisor automático de PRs (CodeRabbit, IA): perfil `assertive`, resumen del diff, revisión automática en PRs contra `develop` y **path instructions** por fichero (`pss_client/auth.py`, `api.py`, `ship.py`, `designs.py`, `frontend/index.html`, los tests de sesión) con las reglas concretas de cada uno.
+
+- Al tocar uno de esos ficheros, revisa sus *path instructions* antes de escribir el cambio: evitan que un PR nuevo rompa checksums, el contrato REST, la capitalización XML o las reglas del `frontend`.
+- Los `path_filters` excluyen logs y `tokens.json` del análisis, para no filtrar datos sensibles.
+- Responde a los comentarios de CodeRabbit con `@coderabbitai`; se puede forzar una revisión con `@coderabbitai review`. **Nunca** publiques un `tokens.json` real ni fragmentos de `accessToken`/`refreshToken` en un comentario de PR.
+
 ## Agent skills
 
 ### Issue tracker
