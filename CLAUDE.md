@@ -80,4 +80,14 @@ Notable contract tests: `tests/test_ship_api.py` checks the `/ship/info` enrichm
 
 ## Agent skills
 
-Skill configuration lives in `AGENTS.md` (§ Agent skills) and in `docs/agents/` (`issue-tracker.md`, `triage-labels.md`, `domain.md`).
+### Issue tracker
+
+Issues live in GitHub Issues (`ruuuberth/pss-client`) and are managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five triage roles use the default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout: `GLOSSARY.md` at the repo root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
