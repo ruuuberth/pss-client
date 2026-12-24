@@ -297,3 +297,75 @@ def test_rooms_info_sobrevive_a_un_join_de_salas_roto(monkeypatch):
 
     assert result["shield_info"]["max_shield"] == 0
     assert result["rooms"][0]["name"] == "Capacitor"
+
+
+class _CerrandoFakeHttp:
+    instancias: list["_CerrandoFakeHttp"] = []
+
+    def __init__(self):
+        self.cerrado = 0
+        _CerrandoFakeHttp.instancias.append(self)
+
+    async def close(self):
+        self.cerrado += 1
+
+
+def _get_ship_info_con_http_registrado(
+    monkeypatch, ship, catalog=None, falla_fetch=False, falla_catalogo=False
+):
+    _CerrandoFakeHttp.instancias.clear()
+
+    async def _fetch(access_token, user_id):
+        if falla_fetch:
+            raise api_module.PssApiError("servidor no responde")
+        return ship
+
+    async def _catalog(_http, access_token):
+        if falla_catalogo:
+            raise api_module.PssApiError("catálogo roto")
+        return catalog or {}
+
+    monkeypatch.setitem(
+        api_module.active_sessions,
+        "test",
+        UserLogin(access_token="token", user_id=42, raw={}),
+    )
+    monkeypatch.setattr(api_module, "PssHttpClient", _CerrandoFakeHttp)
+    monkeypatch.setattr(
+        api_module,
+        "PssShipService",
+        lambda _h: SimpleNamespace(get_ship_by_user_id=_fetch),
+    )
+    monkeypatch.setattr(api_module, "get_design_catalog", _catalog)
+    try:
+        try:
+            resultado = asyncio.run(
+                api_module.get_ship_info(
+                    api_module.SessionRequest(session_token="test")
+                )
+            )
+        except Exception:
+            resultado = None
+    finally:
+        api_module.active_sessions.pop("test", None)
+    return resultado, _CerrandoFakeHttp.instancias
+
+
+def test_get_ship_info_cierra_http_incluso_si_fetch_falla(monkeypatch):
+    ship = _ship_with_character(_character())
+    _, instancias = _get_ship_info_con_http_registrado(
+        monkeypatch, ship, falla_fetch=True
+    )
+    assert instancias[0].cerrado == 1, (
+        "http debe cerrarse cuando get_ship_by_user_id falla")
+
+
+def test_get_ship_info_cierra_dhttp_incluso_si_catalogo_falla(monkeypatch):
+    ship = _ship_with_character(_character())
+    _, instancias = _get_ship_info_con_http_registrado(
+        monkeypatch, ship, falla_catalogo=True
+    )
+    assert instancias[0].cerrado == 1, (
+        "http debe cerrarse cuando la obtención de la nave tuvo éxito")
+    assert instancias[1].cerrado == 1, (
+        "dhttp debe cerrarse cuando el catálogo falla")

@@ -15,7 +15,7 @@ import os
 from datetime import datetime, timezone
 
 from pss_client.auth import PssAuth, UserLogin, RefreshTokenRejected, _limpiar_credenciales
-from pss_client.transport import PssApiError, PssHttpClient
+from pss_client.transport import PssApiError, PssHttpClient, PssServerError
 from pss_client.ship import PssShipService
 from pss_client.game import PssGameService, create_action_checksum
 from pss_client.designs import get_design_catalog, stat_for_level, max_hp_for
@@ -48,12 +48,6 @@ async def _lifespan(_app: FastAPI):
                 task.cancel()
             await asyncio.gather(*(t for _, t in tareas), return_exceptions=True)
             _heartbeat_tasks.clear()
-        # shortcut: no se espera un _refresh_session_token en vuelo (no se
-        # registran sus tareas), así que durante el apagado puede quedar una
-        # mutando active_sessions/tokens.json sin nadie esperándola. El modo de
-        # fallo es benigno (una escritura más o menos sobre un archivo que el
-        # siguiente arranque restaura igual), pero si algún día el shutdown
-        # importa de verdad, hay que rastrear también las tareas de refresh.
 
 
 app = FastAPI(title="PSS API Gateway", version="0.2.0", lifespan=_lifespan)
@@ -103,8 +97,6 @@ RESTORE_MAX_CONCURRENCIA = 5
 
 
 async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
-    # Un fallo de red/timeout conserva la sesión: nunca se pierde una sesión
-    # válida porque el arranque pillara la red caída.
     http = PssHttpClient()
     try:
         try:
@@ -163,9 +155,6 @@ async def _restore_sessions() -> int:
             restored += 1
             logger.info("[startup] sesión restaurada y validada user=%s (%s…)", uid, session_token[:24])
         elif session_token in active_sessions:
-            # Fallo transitorio (red, XML truncado, timeout): el token puede
-            # seguir vivo, así que la sesión se queda para que el heartbeat
-            # la renueva reactivamente. No se toca el refreshToken en disco.
             restored += 1
             logger.warning("[startup] sesión no validada user=%s — se conserva para "
                            "reintento (fallo transitorio)", uid)
@@ -187,23 +176,17 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
 async def _abrir_circuito_refresh(session_token: str, user_id: int,
                                  access_token: str = "") -> None:
     if access_token and not _mismo_access_token(session_token, access_token):
-        # Un login de la misma cuenta reemplazó la sesión mientras el canje
-        # viejo fallaba: ese fallo no debe borrar la sesión nueva.
         logger.info("[refresh] circuito pospuesto para user %s: la sesión fue "
                     "reemplazada por un login más reciente", user_id)
         return
     if access_token and not await _mismo_access_token_en_disco(
             session_token, access_token, user_id):
-        # Mismo caso, pero el login nuevo ya persistió su accessToken: la
-        # credencial de disco es la nueva y no debe borrarla este fallo viejo.
         logger.info("[refresh] circuito pospuesto para user %s: el accessToken "
                     "en disco ya es de un login más reciente", user_id)
         return
     active_sessions.pop(session_token, None)
     task = _heartbeat_tasks.pop(session_token, None)
     if task is not None and task is not asyncio.current_task():
-        # Nunca se cancela la tarea que abrió el circuito: su cancelación
-        # llegaría en cualquier await posterior y abortaría la limpieza.
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -215,9 +198,6 @@ async def _abrir_circuito_refresh(session_token: str, user_id: int,
 
 
 async def _refresh_session_token(session_token: str) -> bool:
-    # Snapshot tomado ANTES de lock: sirve solo para detectar que otro
-    # refresher ya renovó este token mientras esperábamos. La sesión se lee
-    # SIEMPRE dentro del lock, que es la lectura autoritativa.
     antes = active_sessions.get(session_token)
     token_al_entrar = antes.access_token if antes else ""
     from pss_client.auth import PssAuth, _email_for_user, _load_tokens, _save_token
@@ -248,8 +228,6 @@ async def _refresh_session_token(session_token: str) -> bool:
                                       new_login.user_id,
                                       access_token=new_login.access_token)
                 except OSError as exc:
-                    # El canje fue válido: perder la persistencia no debe contar
-                    # como fallo del refreshToken ni abrir el circuito.
                     logger.error("[refresh] canje OK para user %s pero no se pudo "
                                  "persistir (%r) — se reintenta en el siguiente ciclo",
                                  login.user_id, exc)
@@ -260,25 +238,14 @@ async def _refresh_session_token(session_token: str) -> bool:
             logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
             return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
         except RefreshTokenRejected as exc:
-            # El servidor rechazó el canje: el refreshToken está muerto de
-            # verdad. Esto SÍ cuenta para el circuito.
             logger.warning("[refresh] refreshToken rechazado para user %s: %r",
                            login.user_id, exc)
             return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
         except (PssApiError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            # Fallo del TRANSPORTE, no del token: una respuesta no-XML, XML
-            # truncado, un timeout o la red caída no confirman que el
-            # refreshToken esté muerto. No se cuenta para el circuito, para no
-            # borrar credenciales que siguen sirviendo cuando el servidor
-            # vuelve.
             logger.warning("[refresh] fallo transitorio renovando token de user %s: %r",
                            login.user_id, exc)
             return False
         except Exception as exc:
-            # Bug inesperado (AttributeError, KeyError...): NO es señal de que
-            # el refreshToken esté muerto. Se registra y se re-lanza sin tocar
-            # las credenciales: tragárilo ocultaría el bug y dejaría la sesión
-            # en un estado que nadie depura.
             logger.exception("[refresh] error inesperado con user %s; credenciales intactas",
                              login.user_id)
             raise
@@ -300,16 +267,10 @@ def _mismo_access_token(session_token: str, access_token: str) -> bool:
 
 async def _mismo_access_token_en_disco(session_token: str, access_token: str,
                                         user_id: int) -> bool:
-    # Misma comprobación contra tokens.json, pero mirando la CUENTA y no la
-    # sesión: un re-login (aunque sea desde otro dispositivo) reescribe el
-    # accessToken persistido de ese user_id, y cambiar el session_token no
-    # borra esa escritura. Si el accessToken de disco ya no es el que falló,
-    # la credencial de disco es más nueva que el fallo y debe conservarse.
     from pss_client.auth import _load_tokens
     for entry in _load_tokens().values():
         if int(entry.get("user_id") or 0) == user_id:
             return entry.get("access_token") == access_token
-    # Sin entrada para esta cuenta no hay nada que preservar: se limpia.
     return True
 
 
@@ -478,8 +439,9 @@ async def auth_refresh(req: SessionRequest):
 @app.post("/user/me")
 async def user_me(req: SessionRequest):
     login = _require_session(req.session_token)
-    http = PssHttpClient()
+    http = None
     try:
+        http = PssHttpClient()
         try:
             resp = await http.request(
                 "UserService/GetCurrentUser",
@@ -518,10 +480,13 @@ async def user_me(req: SessionRequest):
             },
         }
     except PssApiError as e:
+        if isinstance(e, PssServerError):
+            raise HTTPException(status_code=500, detail=str(e))
         logger.warning("[user/me] error transitorio: %r", str(e))
         return {"success": True, "stale": True, "user": _extract_user_info(login)}
     finally:
-        await http.close()
+        if http is not None:
+            await http.close()
 
 
 def _capacity_as_int(value) -> int:
@@ -539,6 +504,7 @@ def _capacity_as_int(value) -> int:
 @app.post("/ship/info")
 async def get_ship_info(req: SessionRequest):
     login = _require_session(req.session_token)
+    http = None
     try:
         http = PssHttpClient()
         ship_service = PssShipService(http)
@@ -556,7 +522,6 @@ async def get_ship_info(req: SessionRequest):
                 access_token=login.access_token,
                 user_id=login.user_id,
             )
-        await http.close()
 
         shield_rooms = []
         max_shield = 0
@@ -565,56 +530,58 @@ async def get_ship_info(req: SessionRequest):
         char_base_max_hp: dict[int, float] = {}
         try:
             dhttp = PssHttpClient()
-            catalog = await get_design_catalog(dhttp, login.access_token)
-            room_names = catalog.get("room_designs", {})
-            room_types = catalog.get("room_types", {})
-            room_stats = catalog.get("room_stats", {})
-            char_stats = catalog.get("character_stats", {})
-            for c in ship.characters:
-                cs = char_stats.get(c.character_design_id)
-                if not cs:
-                    continue
-                base = stat_for_level(
-                    level=c.level,
-                    basic=cs["hp"],
-                    final=cs["final_hp"],
-                    max_level=cs["max_level"],
-                    progression=cs.get("progression", "Linear"),
-                )
-                char_base_max_hp[c.character_id] = round(base, 1)
-                char_max_hp[c.character_id] = max_hp_for(base, c.hp_improvement)
             try:
-                for r in ship.rooms:
-                    if room_types.get(r.room_design_id) == "Shield":
+                catalog = await get_design_catalog(dhttp, login.access_token)
+                room_names = catalog.get("room_designs", {})
+                room_types = catalog.get("room_types", {})
+                room_stats = catalog.get("room_stats", {})
+                char_stats = catalog.get("character_stats", {})
+                for c in ship.characters:
+                    cs = char_stats.get(c.character_design_id)
+                    if not cs:
+                        continue
+                    base = stat_for_level(
+                        level=c.level,
+                        basic=cs["hp"],
+                        final=cs["final_hp"],
+                        max_level=cs["max_level"],
+                        progression=cs.get("progression", "Linear"),
+                    )
+                    char_base_max_hp[c.character_id] = round(base, 1)
+                    char_max_hp[c.character_id] = max_hp_for(base, c.hp_improvement)
+                try:
+                    for r in ship.rooms:
+                        if room_types.get(r.room_design_id) == "Shield":
+                            stats = room_stats.get(r.room_design_id, {}) or {}
+                            shield_rooms.append({
+                                "room_id": r.room_id,
+                                "room_design_id": r.room_design_id,
+                                "name": room_names.get(r.room_design_id,
+                                                       f"RoomDesign {r.room_design_id}"),
+                                "status": r.room_status,
+                                "max_system_power": stats.get("max_system_power", ""),
+                                "capacity": stats.get("capacity", ""),
+                            })
+                    shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
+                    capacity_sum = sum(
+                        _capacity_as_int(r["capacity"]) for r in shield_rooms
+                    )
+                    max_shield = capacity_sum * 100
+                    rooms_info = {}
+                    for r in ship.rooms:
                         stats = room_stats.get(r.room_design_id, {}) or {}
-                        shield_rooms.append({
-                            "room_id": r.room_id,
-                            "room_design_id": r.room_design_id,
+                        rooms_info[r.room_id] = {
                             "name": room_names.get(r.room_design_id,
                                                    f"RoomDesign {r.room_design_id}"),
-                            "status": r.room_status,
-                            "max_system_power": stats.get("max_system_power", ""),
-                            "capacity": stats.get("capacity", ""),
-                        })
-                shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
-                capacity_sum = sum(
-                    _capacity_as_int(r["capacity"]) for r in shield_rooms
-                )
-                max_shield = capacity_sum * 100
-                rooms_info = {}
-                for r in ship.rooms:
-                    stats = room_stats.get(r.room_design_id, {}) or {}
-                    rooms_info[r.room_id] = {
-                        "name": room_names.get(r.room_design_id,
-                                               f"RoomDesign {r.room_design_id}"),
-                        "type": stats.get("type", room_types.get(r.room_design_id, "")),
-                        "level": stats.get("level", ""),
-                        "category": stats.get("category", ""),
-                    }
-            except Exception as exc:
-                logger.warning("[ship/info] join de salas falló: %r", exc)
-                shield_rooms, max_shield = [], 0
-            await dhttp.close()
+                            "type": stats.get("type", room_types.get(r.room_design_id, "")),
+                            "level": stats.get("level", ""),
+                            "category": stats.get("category", ""),
+                        }
+                except Exception as exc:
+                    logger.warning("[ship/info] join de salas falló: %r", exc)
+                    shield_rooms, max_shield = [], 0
+            finally:
+                await dhttp.close()
         except Exception as exc:
             logger.warning("[ship/info] catálogo de diseños no disponible: %r", exc)
         return {
@@ -705,6 +672,9 @@ async def get_ship_info(req: SessionRequest):
     except Exception as e:
         logger.exception("[ship/info] error interno")
         raise HTTPException(status_code=500, detail=f"Error interno: {e}")
+    finally:
+        if http is not None:
+            await http.close()
 
 
 @app.post("/game/tasks")
