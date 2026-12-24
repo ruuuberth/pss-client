@@ -15,7 +15,7 @@ import os
 from datetime import datetime, timezone
 
 from pss_client.auth import PssAuth, UserLogin, RefreshTokenRejected, _limpiar_credenciales
-from pss_client.transport import PssApiError, PssHttpClient
+from pss_client.transport import PssApiError, PssHttpClient, PssServerError
 from pss_client.ship import PssShipService
 from pss_client.game import PssGameService, create_action_checksum
 from pss_client.designs import get_design_catalog, stat_for_level, max_hp_for
@@ -478,8 +478,9 @@ async def auth_refresh(req: SessionRequest):
 @app.post("/user/me")
 async def user_me(req: SessionRequest):
     login = _require_session(req.session_token)
-    http = PssHttpClient()
+    http = None
     try:
+        http = PssHttpClient()
         try:
             resp = await http.request(
                 "UserService/GetCurrentUser",
@@ -521,12 +522,15 @@ async def user_me(req: SessionRequest):
         # Un proxy/load balancer que devuelve HTML (502/503/504) llega aquí
         # como error del transporte. Devolver el perfil del token con
         # "stale": true sería presentar datos propios como respuesta de la API.
-        if str(e).startswith("Error del servidor en"):
+        # Usamos PssServerError (excepción dedicada) en vez de hacer parsing
+        # del mensaje: el formato del mensaje no debe ser parte del contrato.
+        if isinstance(e, PssServerError):
             raise HTTPException(status_code=500, detail=str(e))
         logger.warning("[user/me] error transitorio: %r", str(e))
         return {"success": True, "stale": True, "user": _extract_user_info(login)}
     finally:
-        await http.close()
+        if http is not None:
+            await http.close()
 
 
 def _capacity_as_int(value) -> int:
@@ -544,8 +548,9 @@ def _capacity_as_int(value) -> int:
 @app.post("/ship/info")
 async def get_ship_info(req: SessionRequest):
     login = _require_session(req.session_token)
-    http = PssHttpClient()
+    http = None
     try:
+        http = PssHttpClient()
         ship_service = PssShipService(http)
         try:
             ship = await ship_service.get_ship_by_user_id(
@@ -712,7 +717,8 @@ async def get_ship_info(req: SessionRequest):
         logger.exception("[ship/info] error interno")
         raise HTTPException(status_code=500, detail=f"Error interno: {e}")
     finally:
-        await http.close()
+        if http is not None:
+            await http.close()
 
 
 @app.post("/game/tasks")

@@ -18,6 +18,11 @@ class PssApiError(Exception):
     pass
 
 
+class PssServerError(PssApiError):
+    """Respuesta HTML de proxy/firewall/load balancer (no es una respuesta de PSS)."""
+    pass
+
+
 @dataclass
 class PssResponse:
     root: ET.Element
@@ -99,7 +104,7 @@ class PssHttpClient:
             # (UserService, ShipService, DesignService…).
             _log.error("[transport] respuesta HTML de %s: %r",
                        path, data[:200])
-            raise PssApiError(f"Error del servidor en {path}: {data[:200]!r}")
+            raise PssServerError(f"Error del servidor en {path}: {data[:200]!r}")
         err = root.attrib.get("errorMessage")
         if err:
             if root.attrib.get("errorCode") and root.find(".//User") is not None:
