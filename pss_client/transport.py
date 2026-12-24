@@ -90,6 +90,13 @@ class PssHttpClient:
             _log.error("[transport] XML truncado de %s: %r", path, data[:200])
             raise PssApiError(f"XML truncado de {path}: {exc}") from exc
         if root.tag.rsplit("}", 1)[-1].lower() == "html":
+            # Detección de raíz HTML sin depender del namespace XHTML: cubre
+            # `<html>` sin xmlns (caso real de proxy/firewall, issue #34) y
+            # también `<html xmlns="http://www.w3.org/1999/xhtml">`.
+            # Suposición: la API de PSS nunca devuelve un namespace no-XHTML
+            # con una etiqueta local llamada "html", por lo que no hay falsos
+            # positivos reales contra los servicios del juego
+            # (UserService, ShipService, DesignService…).
             _log.error("[transport] respuesta HTML de %s: %r",
                        path, data[:200])
             raise PssApiError(f"Error del servidor en {path}: {data[:200]!r}")
