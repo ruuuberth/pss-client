@@ -300,7 +300,6 @@ def test_rooms_info_sobrevive_a_un_join_de_salas_roto(monkeypatch):
 
 
 class _CerrandoFakeHttp:
-    """Transporte falso que cuenta cuántas veces se cierra cada instancia."""
     instancias: list["_CerrandoFakeHttp"] = []
 
     def __init__(self):
@@ -314,7 +313,6 @@ class _CerrandoFakeHttp:
 def _get_ship_info_con_http_registrado(
     monkeypatch, ship, catalog=None, falla_fetch=False, falla_catalogo=False
 ):
-    """Ejecuta get_ship_info con un transporte que registra cada close()."""
     _CerrandoFakeHttp.instancias.clear()
 
     async def _fetch(access_token, user_id):
@@ -354,7 +352,6 @@ def _get_ship_info_con_http_registrado(
 
 
 def test_get_ship_info_cierra_http_incluso_si_fetch_falla(monkeypatch):
-    """Regresión #29: un error al obtener la nave no deja el cliente abierto."""
     ship = _ship_with_character(_character())
     _, instancias = _get_ship_info_con_http_registrado(
         monkeypatch, ship, falla_fetch=True
@@ -364,7 +361,6 @@ def test_get_ship_info_cierra_http_incluso_si_fetch_falla(monkeypatch):
 
 
 def test_get_ship_info_cierra_dhttp_incluso_si_catalogo_falla(monkeypatch):
-    """Regresión #29: un error al leer el catálogo no deja el cliente abierto."""
     ship = _ship_with_character(_character())
     _, instancias = _get_ship_info_con_http_registrado(
         monkeypatch, ship, falla_catalogo=True
@@ -373,4 +369,3 @@ def test_get_ship_info_cierra_dhttp_incluso_si_catalogo_falla(monkeypatch):
         "http debe cerrarse cuando la obtención de la nave tuvo éxito")
     assert instancias[1].cerrado == 1, (
         "dhttp debe cerrarse cuando el catálogo falla")
-    # La respuesta sigue siendo válida y degradada, no una excepción.

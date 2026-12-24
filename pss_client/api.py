@@ -48,12 +48,6 @@ async def _lifespan(_app: FastAPI):
                 task.cancel()
             await asyncio.gather(*(t for _, t in tareas), return_exceptions=True)
             _heartbeat_tasks.clear()
-        # shortcut: no se espera un _refresh_session_token en vuelo (no se
-        # registran sus tareas), así que durante el apagado puede quedar una
-        # mutando active_sessions/tokens.json sin nadie esperándola. El modo de
-        # fallo es benigno (una escritura más o menos sobre un archivo que el
-        # siguiente arranque restaura igual), pero si algún día el shutdown
-        # importa de verdad, hay que rastrear también las tareas de refresh.
 
 
 app = FastAPI(title="PSS API Gateway", version="0.2.0", lifespan=_lifespan)
@@ -103,8 +97,6 @@ RESTORE_MAX_CONCURRENCIA = 5
 
 
 async def _validar_sesion_restaurada(access_token: str, session_token: str, uid: int) -> bool:
-    # Un fallo de red/timeout conserva la sesión: nunca se pierde una sesión
-    # válida porque el arranque pillara la red caída.
     http = PssHttpClient()
     try:
         try:
@@ -163,9 +155,6 @@ async def _restore_sessions() -> int:
             restored += 1
             logger.info("[startup] sesión restaurada y validada user=%s (%s…)", uid, session_token[:24])
         elif session_token in active_sessions:
-            # Fallo transitorio (red, XML truncado, timeout): el token puede
-            # seguir vivo, así que la sesión se queda para que el heartbeat
-            # la renueva reactivamente. No se toca el refreshToken en disco.
             restored += 1
             logger.warning("[startup] sesión no validada user=%s — se conserva para "
                            "reintento (fallo transitorio)", uid)
@@ -187,23 +176,17 @@ def _refresh_lock(session_token: str) -> asyncio.Lock:
 async def _abrir_circuito_refresh(session_token: str, user_id: int,
                                  access_token: str = "") -> None:
     if access_token and not _mismo_access_token(session_token, access_token):
-        # Un login de la misma cuenta reemplazó la sesión mientras el canje
-        # viejo fallaba: ese fallo no debe borrar la sesión nueva.
         logger.info("[refresh] circuito pospuesto para user %s: la sesión fue "
                     "reemplazada por un login más reciente", user_id)
         return
     if access_token and not await _mismo_access_token_en_disco(
             session_token, access_token, user_id):
-        # Mismo caso, pero el login nuevo ya persistió su accessToken: la
-        # credencial de disco es la nueva y no debe borrarla este fallo viejo.
         logger.info("[refresh] circuito pospuesto para user %s: el accessToken "
                     "en disco ya es de un login más reciente", user_id)
         return
     active_sessions.pop(session_token, None)
     task = _heartbeat_tasks.pop(session_token, None)
     if task is not None and task is not asyncio.current_task():
-        # Nunca se cancela la tarea que abrió el circuito: su cancelación
-        # llegaría en cualquier await posterior y abortaría la limpieza.
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -215,9 +198,6 @@ async def _abrir_circuito_refresh(session_token: str, user_id: int,
 
 
 async def _refresh_session_token(session_token: str) -> bool:
-    # Snapshot tomado ANTES de lock: sirve solo para detectar que otro
-    # refresher ya renovó este token mientras esperábamos. La sesión se lee
-    # SIEMPRE dentro del lock, que es la lectura autoritativa.
     antes = active_sessions.get(session_token)
     token_al_entrar = antes.access_token if antes else ""
     from pss_client.auth import PssAuth, _email_for_user, _load_tokens, _save_token
@@ -248,8 +228,6 @@ async def _refresh_session_token(session_token: str) -> bool:
                                       new_login.user_id,
                                       access_token=new_login.access_token)
                 except OSError as exc:
-                    # El canje fue válido: perder la persistencia no debe contar
-                    # como fallo del refreshToken ni abrir el circuito.
                     logger.error("[refresh] canje OK para user %s pero no se pudo "
                                  "persistir (%r) — se reintenta en el siguiente ciclo",
                                  login.user_id, exc)
@@ -260,25 +238,14 @@ async def _refresh_session_token(session_token: str) -> bool:
             logger.warning("[refresh] el refreshToken no devolvió token para user %s", login.user_id)
             return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
         except RefreshTokenRejected as exc:
-            # El servidor rechazó el canje: el refreshToken está muerto de
-            # verdad. Esto SÍ cuenta para el circuito.
             logger.warning("[refresh] refreshToken rechazado para user %s: %r",
                            login.user_id, exc)
             return await _fallo_refresh(session_token, login.user_id, token_al_entrar)
         except (PssApiError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            # Fallo del TRANSPORTE, no del token: una respuesta no-XML, XML
-            # truncado, un timeout o la red caída no confirman que el
-            # refreshToken esté muerto. No se cuenta para el circuito, para no
-            # borrar credenciales que siguen sirviendo cuando el servidor
-            # vuelve.
             logger.warning("[refresh] fallo transitorio renovando token de user %s: %r",
                            login.user_id, exc)
             return False
         except Exception as exc:
-            # Bug inesperado (AttributeError, KeyError...): NO es señal de que
-            # el refreshToken esté muerto. Se registra y se re-lanza sin tocar
-            # las credenciales: tragárilo ocultaría el bug y dejaría la sesión
-            # en un estado que nadie depura.
             logger.exception("[refresh] error inesperado con user %s; credenciales intactas",
                              login.user_id)
             raise
@@ -300,16 +267,10 @@ def _mismo_access_token(session_token: str, access_token: str) -> bool:
 
 async def _mismo_access_token_en_disco(session_token: str, access_token: str,
                                         user_id: int) -> bool:
-    # Misma comprobación contra tokens.json, pero mirando la CUENTA y no la
-    # sesión: un re-login (aunque sea desde otro dispositivo) reescribe el
-    # accessToken persistido de ese user_id, y cambiar el session_token no
-    # borra esa escritura. Si el accessToken de disco ya no es el que falló,
-    # la credencial de disco es más nueva que el fallo y debe conservarse.
     from pss_client.auth import _load_tokens
     for entry in _load_tokens().values():
         if int(entry.get("user_id") or 0) == user_id:
             return entry.get("access_token") == access_token
-    # Sin entrada para esta cuenta no hay nada que preservar: se limpia.
     return True
 
 
@@ -519,11 +480,6 @@ async def user_me(req: SessionRequest):
             },
         }
     except PssApiError as e:
-        # Un proxy/load balancer que devuelve HTML (502/503/504) llega aquí
-        # como error del transporte. Devolver el perfil del token con
-        # "stale": true sería presentar datos propios como respuesta de la API.
-        # Usamos PssServerError (excepción dedicada) en vez de hacer parsing
-        # del mensaje: el formato del mensaje no debe ser parte del contrato.
         if isinstance(e, PssServerError):
             raise HTTPException(status_code=500, detail=str(e))
         logger.warning("[user/me] error transitorio: %r", str(e))

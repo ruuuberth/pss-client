@@ -240,10 +240,6 @@ def test_refresh_token_rejected_es_subclase_de_pssapierror():
 
 
 def test_device_login_con_refresh_rechazado_lanza_refresh_token_rejected(monkeypatch):
-    # PSS rechaza el canje con errorCode 401 y SIN accessToken: es una
-    # respuesta autoritativa de que el refreshToken murió, no un fallo de
-    # transporte. Debe distinguirse para no borrar credenciales por fallos
-    # transitorios (issue #9).
     class _Resp:
         root = ET.fromstring(
             '<UserService><UserLogin errorCode="401" '
@@ -260,7 +256,6 @@ def test_device_login_con_refresh_rechazado_lanza_refresh_token_rejected(monkeyp
 
 
 def test_device_login_con_error_de_red_no_es_refresh_rejected(monkeypatch):
-    # Un error de transporte NO debe clasificarse como refresh rechazado.
     async def _request(self, path, **kwargs):
         raise PssApiError("Respuesta no-XML de UserService: nada")
 
@@ -272,8 +267,6 @@ def test_device_login_con_error_de_red_no_es_refresh_rejected(monkeypatch):
 
 
 class _FakeResp:
-    """Respuesta HTTP mínima: `text()` devuelve el cuerpo fijado."""
-
     def __init__(self, body: str):
         self._body = body
 
@@ -301,13 +294,11 @@ class _FakeSession:
 
 def _cliente_con_cuerpo(body: str) -> auth_module.PssHttpClient:
     cliente = auth_module.PssHttpClient()
-    cliente._session = _FakeSession(body)  # sin red: la sesión ya está creada
+    cliente._session = _FakeSession(body)
     return cliente
 
 
 def test_xml_truncado_se_convierte_en_pssapierror():
-    # El restore y los endpoints capturan PssApiError, no ET.ParseError: un
-    # ParseError escaparía y volaría la petición con un 500 sin clasificar.
     truncado = '<UserService><UserLogin attribut'
     with pytest.raises(PssApiError) as excinfo:
         asyncio.run(_cliente_con_cuerpo(truncado).request(
@@ -327,7 +318,6 @@ def test_xml_valido_sigue_parseando_normal():
 
 
 def test_cuerpo_no_xml_sigue_dando_pssapierror():
-    # Rama previa del parser: un cuerpo vacío o que no empieza por "<" no es XML.
     for cuerpo in ("", "no xml"):
         with pytest.raises(PssApiError):
             asyncio.run(_cliente_con_cuerpo(cuerpo).request(
@@ -341,9 +331,6 @@ def test_cuerpo_no_xml_sigue_dando_pssapierror():
     "<HTML><body>503</body></HTML>",
 ])
 def test_html_de_proxy_se_convierte_en_pssapierror(cuerpo):
-    # Una página HTML de proxy (502/503/504) no es una respuesta de PSS: si
-    # se interpreta como XML, el cliente vería un error que apunta a la API y,
-    # en /user/me, un perfil cacheado presentado como respuesta.
     with pytest.raises(PssApiError) as excinfo:
         asyncio.run(_cliente_con_cuerpo(cuerpo).request(
             "UserService/GetCurrentUser", method="GET",
@@ -355,10 +342,6 @@ def test_html_de_proxy_se_convierte_en_pssapierror(cuerpo):
 
 
 def test_refresh_rechazado_con_error_code_401_sin_english_message(monkeypatch):
-    # La clasificación por redacción inglesa fallaría si el servidor cambia de
-    # idioma: el circuito nunca abriría y el refresh muerto se reintentaría
-    # para siempre. El 401 sin accessToken en un canje de RefreshToken es la
-    # señal no lingüística que cubre ese caso.
     class _Resp:
         root = ET.fromstring(
             '<UserService><UserLogin errorCode="401" '
@@ -374,8 +357,6 @@ def test_refresh_rechazado_con_error_code_401_sin_english_message(monkeypatch):
 
 
 def test_linked_account_sigue_siendo_linked_account_no_refresh_rejected(monkeypatch):
-    # Un errorCode 400 con el email en el mensaje es cuenta vinculada, no un
-    # refresh muerto: el circuito no debe abrirse por ese motivo.
     class _Resp:
         root = ET.fromstring(
             '<UserService><UserLogin errorCode="400" errorMessage="user@example.com">'

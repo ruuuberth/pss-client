@@ -19,7 +19,6 @@ class PssApiError(Exception):
 
 
 class PssServerError(PssApiError):
-    """Respuesta HTML de proxy/firewall/load balancer (no es una respuesta de PSS)."""
     pass
 
 
@@ -89,19 +88,9 @@ class PssHttpClient:
         try:
             root = ET.fromstring(data)
         except ET.ParseError as exc:
-            # XML que empieza bien pero está truncado (respuesta cortada a
-            # mitad): sin esto el ParseError escapa a los llamadores, que solo
-            # capturan PssApiError.
             _log.error("[transport] XML truncado de %s: %r", path, data[:200])
             raise PssApiError(f"XML truncado de {path}: {exc}") from exc
         if root.tag.rsplit("}", 1)[-1].lower() == "html":
-            # Detección de raíz HTML sin depender del namespace XHTML: cubre
-            # `<html>` sin xmlns (caso real de proxy/firewall, issue #34) y
-            # también `<html xmlns="http://www.w3.org/1999/xhtml">`.
-            # Suposición: la API de PSS nunca devuelve un namespace no-XHTML
-            # con una etiqueta local llamada "html", por lo que no hay falsos
-            # positivos reales contra los servicios del juego
-            # (UserService, ShipService, DesignService…).
             _log.error("[transport] respuesta HTML de %s: %r",
                        path, data[:200])
             raise PssServerError(f"Error del servidor en {path}: {data[:200]!r}")
