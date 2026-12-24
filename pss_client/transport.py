@@ -89,7 +89,9 @@ class PssHttpClient:
             # capturan PssApiError.
             _log.error("[transport] XML truncado de %s: %r", path, data[:200])
             raise PssApiError(f"XML truncado de {path}: {exc}") from exc
-        if root.tag.startswith("{http://www.w3.org/1999/xhtml}html"):
+        if root.tag.rsplit("}", 1)[-1].lower() == "html":
+            _log.error("[transport] respuesta HTML de %s: %r",
+                       path, data[:200])
             raise PssApiError(f"Error del servidor en {path}: {data[:200]!r}")
         err = root.attrib.get("errorMessage")
         if err:

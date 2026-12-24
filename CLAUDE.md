@@ -81,3 +81,7 @@ Notable contract tests: `tests/test_ship_api.py` checks the `/ship/info` enrichm
 ## Agent skills
 
 Skill configuration lives in `AGENTS.md` (§ Agent skills) and in `docs/agents/` (`issue-tracker.md`, `triage-labels.md`, `domain.md`).
+
+## Pull requests
+
+Todos los cambios al código —incluidas pruebas, documentación y configuración— entran al repositorio únicamente a través de un pull request contra `develop`. No se aceptan pushes directos a `develop` ni a `main`. Cada PR debe pasar la suite offline (`uv run python -m pytest -q`) y el escaneo de secretos (`gitleaks detect --no-banner --source . --config .gitleaks.toml`) antes de fusionarse.

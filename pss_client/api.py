@@ -518,6 +518,11 @@ async def user_me(req: SessionRequest):
             },
         }
     except PssApiError as e:
+        # Un proxy/load balancer que devuelve HTML (502/503/504) llega aquí
+        # como error del transporte. Devolver el perfil del token con
+        # "stale": true sería presentar datos propios como respuesta de la API.
+        if str(e).startswith("Error del servidor en"):
+            raise HTTPException(status_code=500, detail=str(e))
         logger.warning("[user/me] error transitorio: %r", str(e))
         return {"success": True, "stale": True, "user": _extract_user_info(login)}
     finally:
@@ -539,8 +544,8 @@ def _capacity_as_int(value) -> int:
 @app.post("/ship/info")
 async def get_ship_info(req: SessionRequest):
     login = _require_session(req.session_token)
+    http = PssHttpClient()
     try:
-        http = PssHttpClient()
         ship_service = PssShipService(http)
         try:
             ship = await ship_service.get_ship_by_user_id(
@@ -556,7 +561,6 @@ async def get_ship_info(req: SessionRequest):
                 access_token=login.access_token,
                 user_id=login.user_id,
             )
-        await http.close()
 
         shield_rooms = []
         max_shield = 0
@@ -565,56 +569,58 @@ async def get_ship_info(req: SessionRequest):
         char_base_max_hp: dict[int, float] = {}
         try:
             dhttp = PssHttpClient()
-            catalog = await get_design_catalog(dhttp, login.access_token)
-            room_names = catalog.get("room_designs", {})
-            room_types = catalog.get("room_types", {})
-            room_stats = catalog.get("room_stats", {})
-            char_stats = catalog.get("character_stats", {})
-            for c in ship.characters:
-                cs = char_stats.get(c.character_design_id)
-                if not cs:
-                    continue
-                base = stat_for_level(
-                    level=c.level,
-                    basic=cs["hp"],
-                    final=cs["final_hp"],
-                    max_level=cs["max_level"],
-                    progression=cs.get("progression", "Linear"),
-                )
-                char_base_max_hp[c.character_id] = round(base, 1)
-                char_max_hp[c.character_id] = max_hp_for(base, c.hp_improvement)
             try:
-                for r in ship.rooms:
-                    if room_types.get(r.room_design_id) == "Shield":
+                catalog = await get_design_catalog(dhttp, login.access_token)
+                room_names = catalog.get("room_designs", {})
+                room_types = catalog.get("room_types", {})
+                room_stats = catalog.get("room_stats", {})
+                char_stats = catalog.get("character_stats", {})
+                for c in ship.characters:
+                    cs = char_stats.get(c.character_design_id)
+                    if not cs:
+                        continue
+                    base = stat_for_level(
+                        level=c.level,
+                        basic=cs["hp"],
+                        final=cs["final_hp"],
+                        max_level=cs["max_level"],
+                        progression=cs.get("progression", "Linear"),
+                    )
+                    char_base_max_hp[c.character_id] = round(base, 1)
+                    char_max_hp[c.character_id] = max_hp_for(base, c.hp_improvement)
+                try:
+                    for r in ship.rooms:
+                        if room_types.get(r.room_design_id) == "Shield":
+                            stats = room_stats.get(r.room_design_id, {}) or {}
+                            shield_rooms.append({
+                                "room_id": r.room_id,
+                                "room_design_id": r.room_design_id,
+                                "name": room_names.get(r.room_design_id,
+                                                       f"RoomDesign {r.room_design_id}"),
+                                "status": r.room_status,
+                                "max_system_power": stats.get("max_system_power", ""),
+                                "capacity": stats.get("capacity", ""),
+                            })
+                    shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
+                    capacity_sum = sum(
+                        _capacity_as_int(r["capacity"]) for r in shield_rooms
+                    )
+                    max_shield = capacity_sum * 100
+                    rooms_info = {}
+                    for r in ship.rooms:
                         stats = room_stats.get(r.room_design_id, {}) or {}
-                        shield_rooms.append({
-                            "room_id": r.room_id,
-                            "room_design_id": r.room_design_id,
+                        rooms_info[r.room_id] = {
                             "name": room_names.get(r.room_design_id,
                                                    f"RoomDesign {r.room_design_id}"),
-                            "status": r.room_status,
-                            "max_system_power": stats.get("max_system_power", ""),
-                            "capacity": stats.get("capacity", ""),
-                        })
-                shield_rooms = sorted(shield_rooms, key=lambda x: x["room_id"])
-                capacity_sum = sum(
-                    _capacity_as_int(r["capacity"]) for r in shield_rooms
-                )
-                max_shield = capacity_sum * 100
-                rooms_info = {}
-                for r in ship.rooms:
-                    stats = room_stats.get(r.room_design_id, {}) or {}
-                    rooms_info[r.room_id] = {
-                        "name": room_names.get(r.room_design_id,
-                                               f"RoomDesign {r.room_design_id}"),
-                        "type": stats.get("type", room_types.get(r.room_design_id, "")),
-                        "level": stats.get("level", ""),
-                        "category": stats.get("category", ""),
-                    }
-            except Exception as exc:
-                logger.warning("[ship/info] join de salas falló: %r", exc)
-                shield_rooms, max_shield = [], 0
-            await dhttp.close()
+                            "type": stats.get("type", room_types.get(r.room_design_id, "")),
+                            "level": stats.get("level", ""),
+                            "category": stats.get("category", ""),
+                        }
+                except Exception as exc:
+                    logger.warning("[ship/info] join de salas falló: %r", exc)
+                    shield_rooms, max_shield = [], 0
+            finally:
+                await dhttp.close()
         except Exception as exc:
             logger.warning("[ship/info] catálogo de diseños no disponible: %r", exc)
         return {
@@ -705,6 +711,8 @@ async def get_ship_info(req: SessionRequest):
     except Exception as e:
         logger.exception("[ship/info] error interno")
         raise HTTPException(status_code=500, detail=f"Error interno: {e}")
+    finally:
+        await http.close()
 
 
 @app.post("/game/tasks")

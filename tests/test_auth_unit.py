@@ -334,6 +334,26 @@ def test_cuerpo_no_xml_sigue_dando_pssapierror():
                 "UserService/DeviceLogin17", method="GET"))
 
 
+@pytest.mark.parametrize("cuerpo", [
+    "<html><body>502 Bad Gateway</body></html>",
+    "<!DOCTYPE html>\n<html>\n<head><title>504</title></head>\n<body>timeout</body></html>",
+    '<html xmlns="http://www.w3.org/1999/xhtml"><body>502</body></html>',
+    "<HTML><body>503</body></HTML>",
+])
+def test_html_de_proxy_se_convierte_en_pssapierror(cuerpo):
+    # Una página HTML de proxy (502/503/504) no es una respuesta de PSS: si
+    # se interpreta como XML, el cliente vería un error que apunta a la API y,
+    # en /user/me, un perfil cacheado presentado como respuesta.
+    with pytest.raises(PssApiError) as excinfo:
+        asyncio.run(_cliente_con_cuerpo(cuerpo).request(
+            "UserService/GetCurrentUser", method="GET",
+            response_root_tag="GetCurrentUser"))
+    assert "Error del servidor" in str(excinfo.value)
+    assert "'html'" not in str(excinfo.value), (
+        "el mensaje debe decir que la respuesta es HTML, no que falte un tag")
+    assert "502" in str(excinfo.value) or "504" in str(excinfo.value) or "503" in str(excinfo.value)
+
+
 def test_refresh_rechazado_con_error_code_401_sin_english_message(monkeypatch):
     # La clasificación por redacción inglesa fallaría si el servidor cambia de
     # idioma: el circuito nunca abriría y el refresh muerto se reintentaría
