@@ -1,25 +1,3 @@
-"""Servicios de JUEGO para la API de Pixel Starships.
-
-Endpoints de acción y consulta para "jugar" desde el dashboard:
-
-Lectura (solo accessToken):
-  - TaskService/ListTasksOfAUser        → misiones/tareas diarias
-  - ResearchService/ListAllResearches   → investigaciones disponibles
-  - CharacterService/ListAllCharactersOfUser → personajes
-  - RoomService/ListRoomsViaAccessToken → habitaciones
-  - GalaxyService/ListUserStarSystems   → sistemas estelares visitados
-
-Acción (checksum genérico):
-  - RoomService/CollectResources3  → recolectar minerales de una habitación
-  - RoomService/Refill2            → rellenar armas/módulos
-  - UserService/CollectDailyReward2 → recompensa diaria
-
-Fórmula del checksum genérico (verificada contra GetEngagement en pssapi
-y el patrón SavysodaEncryptString del desensamblado):
-  checksum = md5(clientDateTime + checksum_key + savy_checksum)
-donde checksum_key="5343" y savy_checksum="Savvy!s0d@" (o env vars).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -32,7 +10,7 @@ from .transport import PssApiError, PssHttpClient
 
 _log = logging.getLogger("pss_client.game")
 
-from .auth import CHECKSUM_KEY, SAVY_CHECKSUM  # respetan env vars
+from .auth import CHECKSUM_KEY, SAVY_CHECKSUM
 
 
 def create_action_checksum(
@@ -40,10 +18,6 @@ def create_action_checksum(
     checksum_key: str = CHECKSUM_KEY,
     savy_checksum: str = SAVY_CHECKSUM,
 ) -> str:
-    """Checksum genérico para endpoints de acción (Refill2, CollectDailyReward2, ...).
-
-    md5(timestamp + checksum_key + savy_checksum)
-    """
     dt = client_datetime or datetime.now(timezone.utc)
     timestamp = dt.strftime("%Y-%m-%dT%H:%M:%S")
     payload = f"{timestamp}{checksum_key}{savy_checksum}"
@@ -106,15 +80,11 @@ class StarSystem:
 
 
 class PssGameService:
-    """Consultas y acciones de juego."""
-
     def __init__(self, http_client: PssHttpClient):
         self._http = http_client
 
-    # ------------------------- LECTURA ------------------------- #
 
     async def list_tasks(self, access_token: str) -> list[Task]:
-        """GET TaskService/ListTasksOfAUser — tareas/misiones diarias."""
         resp = await self._http.request(
             "TaskService/ListTasksOfAUser",
             method="GET",
@@ -124,7 +94,6 @@ class PssGameService:
         return [Task.from_xml(n) for n in resp.root.findall(".//Task")]
 
     async def list_researches(self, access_token: str) -> list[Research]:
-        """GET ResearchService/ListAllResearches — investigaciones del usuario."""
         resp = await self._http.request(
             "ResearchService/ListAllResearches",
             method="GET",
@@ -134,7 +103,6 @@ class PssGameService:
         return [Research.from_xml(n) for n in resp.root.findall(".//Research")]
 
     async def list_star_systems(self, access_token: str) -> list[StarSystem]:
-        """GET GalaxyService/ListUserStarSystems — sistemas estelares del usuario."""
         resp = await self._http.request(
             "GalaxyService/ListUserStarSystems",
             method="GET",
@@ -144,7 +112,6 @@ class PssGameService:
         return [StarSystem.from_xml(n) for n in resp.root.findall(".//StarSystem")]
 
     async def list_characters(self, access_token: str) -> list[dict]:
-        """GET CharacterService/ListAllCharactersOfUser — personajes completos."""
         resp = await self._http.request(
             "CharacterService/ListAllCharactersOfUser",
             method="GET",
@@ -154,7 +121,6 @@ class PssGameService:
         return [dict(n.attrib) for n in resp.root.findall(".//Character")]
 
     async def list_rooms(self, access_token: str) -> list[dict]:
-        """GET RoomService/ListRoomsViaAccessToken — habitaciones con estado."""
         resp = await self._http.request(
             "RoomService/ListRoomsViaAccessToken",
             method="GET",
@@ -163,7 +129,6 @@ class PssGameService:
         )
         return [dict(n.attrib) for n in resp.root.findall(".//Room")]
 
-    # ------------------------- ACCIÓN ------------------------- #
 
     async def collect_room_resources(
         self,
@@ -172,11 +137,6 @@ class PssGameService:
         amount: int,
         collect_date: Optional[str] = None,
     ) -> dict:
-        """GET RoomService/CollectResources3 — recolecta minerales de una habitación.
-
-        URL del juego: ?roomId={0}&amount={1}&collectDate={2}&checksum={3}&accessToken={4}
-        checksum genérico = md5(clientDateTime + key + savy).
-        """
         cdt = collect_date or _now_ts()
         checksum = create_action_checksum()
         resp = await self._http.request(
@@ -193,28 +153,11 @@ class PssGameService:
         return {"success": True, "raw": resp.raw[:500]}
 
     async def send_heartbeat(self, access_token: str) -> dict:
-        """POST UserService/HeartBeat4 — mantiene la cuenta "Online".
-
-        El juego lo envía periódicamente (vía WebSocket heartbeatSocket con
-        fallback REST a HeartBeat4). El XML del Ship cambia ShipStatus a
-        Online mientras el heartbeat esté activo (enum: Online=0, Offline=1,
-        Attacking=2, Defending=3).
-
-        Fórmula del checksum (desensamblada de CheckHeartbeatInvoke, RVA
-        0x3727460 / CheckSumPasswordWithString 0x36F54D0 + TimeCheckSumForDate
-        0x36F5530, verificada contra la API 2026-10-01):
-
-            checksum = accessToken[0] + accessToken[1] + accessToken[3]  (UTF-16)
-                     + clientDateTime.second * clientDateTime.minute
-
-        Con checksum válido la API responde "You have been idle for too long."
-        (errorCode=1) si el token lleva inactivo demasiado, o éxito silencioso.
-        """
+        if not isinstance(access_token, str) or len(access_token) < 4:
+            raise ValueError("access_token demasiado corto para calcular el checksum del heartbeat")
         now = datetime.now(timezone.utc)
         cdt = now.strftime("%Y-%m-%dT%H:%M:%S")
-        # CheckSumPasswordWithString: chars 0, 1 y 3 del accessToken (UTF-16)
         cs_password = ord(access_token[0]) + ord(access_token[1]) + ord(access_token[3])
-        # TimeCheckSumForDate: second × minute
         cs_time = now.second * now.minute
         checksum = cs_password + cs_time
 
@@ -236,7 +179,6 @@ class PssGameService:
         return {"success": True, "raw": resp.raw[:300]}
 
     async def collect_daily_reward(self, access_token: str) -> dict:
-        """GET UserService/CollectDailyReward2 — recompensa diaria."""
         cdt = _now_ts()
         checksum = create_action_checksum()
         resp = await self._http.request(

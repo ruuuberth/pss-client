@@ -1,0 +1,32 @@
+name: OpenCode Review
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  issue_comment:
+    types: [created]
+
+jobs:
+  review:
+    name: OpenCode Review
+    if: >-
+      (
+        github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && github.event.workflow_run.conclusion == 'success'
+      )
+      || (
+        github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+      )
+    uses: ruuuberth/engineering-standards/.github/workflows/opencode-review.yml@v1.0.1
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      llm-model: ${{ vars.OCR_LLM_MODEL }}
+      llm-use-anthropic: ${{ vars.OCR_LLM_USE_ANTHROPIC }}
+    secrets:
+      OCR_LLM_URL: ${{ secrets.OCR_LLM_URL }}
+      OCR_LLM_AUTH_TOKEN: ${{ secrets.OCR_LLM_AUTH_TOKEN }}

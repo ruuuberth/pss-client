@@ -1,13 +1,3 @@
-"""Transporte HTTP base para la API de Pixel Starships.
-
-Replica el comportamiento verificado del cliente oficial (vía cassettes de
-pssapi.py y respuestas reales):
-- POST con query params + JSON body (DeviceLogin17, SteamLogin8, Authorize4)
-- GET con query params (SettingService/GetLatestVersion3)
-- Respuesta XML (raíz <NombreServicio>); errores como atributo errorMessage=""
-- El servidor real responde 200 incluso en errores -> se parsea el XML.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -25,7 +15,11 @@ _log = logging.getLogger("pss_client.transport")
 
 
 class PssApiError(Exception):
-    """Error devuelto por la API (atributo errorMessage del XML)."""
+    pass
+
+
+class PssServerError(PssApiError):
+    pass
 
 
 @dataclass
@@ -49,8 +43,6 @@ def _serialize_params(params: dict[str, Any]) -> dict[str, str]:
 
 
 class PssHttpClient:
-    """Cliente HTTP mínimo para la API de PSS (una sesión aiohttp reutilizable)."""
-
     def __init__(self, production_server: Optional[str] = None, timeout: int = 30):
         self._production_server = production_server or DEFAULT_PRODUCTION_SERVER
         self._timeout = aiohttp.ClientTimeout(total=timeout)
@@ -77,11 +69,6 @@ class PssHttpClient:
         response_root_tag: Optional[str] = None,
         **params: Any,
     ) -> PssResponse:
-        """Ejecuta una request y devuelve el XML parseado.
-
-        `response_root_tag` es el tag esperado de la raíz (ej. "UserService").
-        Si el XML raíz trae errorMessage, lanza PssApiError.
-        """
         query = _serialize_params(params)
         url = f"https://{self._production_server}/{path}"
         session = await self._ensure_session()
@@ -93,21 +80,22 @@ class PssHttpClient:
         async with session.request(method, url, **kwargs) as resp:
             data = await resp.text()
 
-        # Log de cada request/response (nivel DEBUG; sube a INFO para ver todo)
         _log.debug("[transport] %s %s -> %d bytes: %s", method, path, len(data), data[:300])
         if not data or not data.lstrip().startswith("<"):
             _log.error("[transport] respuesta no-XML de %s: %r", path, data[:300])
             raise PssApiError(f"Respuesta no-XML de {path}: {data[:200]!r}")
 
-        root = ET.fromstring(data)
-        if root.tag.startswith("{http://www.w3.org/1999/xhtml}html"):
-            raise PssApiError(f"Error del servidor en {path}: {data[:200]!r}")
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError as exc:
+            _log.error("[transport] XML truncado de %s: %r", path, data[:200])
+            raise PssApiError(f"XML truncado de {path}: {exc}") from exc
+        if root.tag.rsplit("}", 1)[-1].lower() == "html":
+            _log.error("[transport] respuesta HTML de %s: %r",
+                       path, data[:200])
+            raise PssServerError(f"Error del servidor en {path}: {data[:200]!r}")
         err = root.attrib.get("errorMessage")
         if err:
-            # Caso especial: la raíz ES la entidad (ej. <UserLogin errorCode="400"
-            # errorMessage="email@...">) con un <User> hijo con los datos de la
-            # cuenta. Es una respuesta estructurada (cuenta vinculada), no un error
-            # plano: la delegamos al parser específico del servicio.
             if root.attrib.get("errorCode") and root.find(".//User") is not None:
                 _log.info("[transport] %s: respuesta estructurada (errorCode=%s)",
                           path, root.attrib.get("errorCode"))

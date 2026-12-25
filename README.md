@@ -31,6 +31,8 @@ uv run python -m pss_client.api  # gateway en http://localhost:8000
 
 Abre `http://localhost:8000` en el navegador, entra con tu email y contraseña del juego y verás el dashboard.
 
+Para desarrollo, `uv sync --extra dev` instala también pytest y `uv run python -m pytest -q` ejecuta la suite offline completa.
+
 Smoke test del paso 1 del login contra la API real (sin credenciales propias):
 
 ```bash
@@ -56,11 +58,21 @@ El login replica el flujo de pss-companion.com, reconstruido del desensamblado d
 
 El `refreshToken` se persiste en `~/.pss-client/tokens.json` (junto al accessToken y su `saved_at`), así que:
 
-- La sesión **sobrevive reinicios del servidor**: al arrancar se restauran las sesiones y el navegador entra sin re-login. Si tu sesión es previa al fix del `session_token` estable (commit `d9aebeb`, issue #5), se pedirá re-login **una sola vez**.
+- La sesión **sobrevive reinicios del servidor**: al arrancar se restauran las sesiones y el navegador entra sin re-login.
 - El **accessToken caduca a ~52 min** (medido, issue #3); el gateway lo **renueva proactivamente a los 45 min** con el refreshToken — y de forma reactiva si una petición lo encuentra muerto.
 - Mientras haya una sesión activa, un loop envía `HeartBeat4` cada 60 s: mantiene la cuenta **Online** igual que el cliente del juego.
 
-El `session_token` que usa el navegador es estable por cuenta (`uuid5` del email), no rota con las renovaciones del accessToken (issue #5).
+El `session_token` que usa el navegador es un **token aleatorio persistido** (`sess_{user_id}_{token_urlsafe}`), no derivado del email ni del accessToken: es estable entre renovaciones, reinicios y re-logins, pero no se puede calcular conociendo email + `user_id`. `logout` lo invalida también en `tokens.json`, así que un reinicio no revive la sesión cerrada.
+
+### Migración del session_token
+
+Los formatos anteriores (`sess_{user_id}_{access_token[:16]}` y `sess_{user_id}_{uuid5(email)}`) ya no son válidos. El token derivado del email era forjable por cualquiera que conociera la cuenta, así que el arranque **no restaura** entradas de `tokens.json` sin el `session_token` aleatorio nuevo.
+
+**Cómo te afecta:** un re-login, normalmente **una sola vez**. El dashboard recibirá `401` con `reason: session_expired`, mostrará el aviso *"Sesión expirada, inicia sesión de nuevo"* y al entrar se generará y persistirá el token aleatorio. El `refreshToken` no se ve afectado: el siguiente login entra directo por el paso 0.
+
+**Excepción:** el arranque solo restaura las sesiones que tienen `accessToken` **y** `session_token` en `~/.pss-client/tokens.json`. Si el login se interrumpió antes de guardar el accessToken, el dashboard pedirá re-login hasta que un login completo lo persista.
+
+**Referencias:** issue [#5](https://github.com/ruuuberth/pss-client/issues/5) (análisis del bug), fix en `d9aebeb` (formato estable + `/user/me` con renovación), PR [#10](https://github.com/ruuuberth/pss-client/pull/10) (`f4ce0fd`: 401 estructurado, aviso en el login y `POST /auth/refresh` para forzar la renovación en tests).
 
 ## Endpoints del gateway
 
@@ -89,8 +101,8 @@ Todos los endpoints (salvo `/` y `/health`) son `POST` con JSON y se autentican 
 ## Estado y limitaciones
 
 - Solo lectura en su mayor parte; las acciones implementadas son recolectar recursos y la recompensa diaria (issue #6).
-- El escudo de la nave **solo existe en batalla**: la API siempre reporta `Shield=0` fuera de combate; el dashboard muestra la inmunidad PvP (`ImmunityDate`) como protección real (issues #1 y #4).
-- El max HP de personajes se deriva del catálogo **sin** el bonus de entrenamiento del gym — el XML sí expone `HpImprovement` y quedará aplicarlo (issue #7, abierto).
+- El escudo restante **solo existe en batalla**: la API reporta `Shield=0` fuera de combate; el dashboard muestra el máximo derivado de salas Shield y, aparte, la inmunidad PvP (`ImmunityDate`) (issues #1, #4 y #8).
+- El max HP de personajes se deriva del catálogo e incluye el bonus del gym (`HpImprovement`): `round(base) * (100 + bonus) // 100`; Tripulación desglosa base y bonus (issue #7).
 - `Hp` del casco es el daño real pendiente de reparar (no se regenera solo).
 - Casos abiertos de robustez de sesiones en el issue #9 (circuit-breaker de refresh fallido, vida del refreshToken).
 

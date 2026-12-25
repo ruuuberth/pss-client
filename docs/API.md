@@ -5,7 +5,7 @@ Gateway FastAPI servido en `http://localhost:8000` (`uv run python -m pss_client
 Convenciones:
 
 - Todos los endpoints (salvo `/` y `/health`) son **POST con body JSON** y se autentican con `session_token` (obtenido en `/auth/login`, guardado por el frontend en `localStorage`).
-- `session_token` es **estable por cuenta** (`uuid5` del email): no rota con las renovaciones del accessToken ni con reinicios del server (issue #5).
+- `session_token` es un **token aleatorio persistido** (`sess_{user_id}_{token_urlsafe}`): no deriva del email ni del accessToken, no rota con las renovaciones y sobrevive reinicios y re-logins (issue #5).
 - Sesión inválida → **401** con body `{"detail": {"reason": "session_expired", "message": "Sesión expirada, inicia sesión de nuevo"}}`.
 - Errores de la API de PSS → **400/500** con `detail` descriptivo.
 
@@ -34,7 +34,7 @@ Response 200:
 ```json
 {
   "success": true,
-  "session_token": "sess_11586440_1f0e3d99-…",
+  "session_token": "sess_11586440_V1StGXR8_Z5jdHi6B-myT…",
   "user_id": 11586440,
   "access_token": "62c59a76-…",
   "user": {
@@ -55,7 +55,7 @@ Errores **401**:
 
 ### `POST /auth/logout`
 
-Cierra la sesión local (borra el token del dict en memoria y detiene su heartbeat). El refreshToken persistido NO se borra: el próximo `/auth/login` (o un reinicio del server) reentra directo con el paso 0.
+Cierra la sesión local: borra el token del dict en memoria, detiene su heartbeat e invalida el `session_token`/`accessToken` persistidos en `tokens.json`. Un reinicio posterior **no** restaura la sesión cerrada. El refreshToken persistido NO se borra: el próximo `/auth/login` reentra directo con el paso 0.
 
 ```json
 { "session_token": "sess_…" }
@@ -77,7 +77,7 @@ Response: `{"success": true, "renewed": true}` — `renewed=false` si la sesión
 
 ### `POST /user/me`
 
-Datos de la cuenta autenticada (`UserService/GetCurrentUser`). Renueva el accessToken si lo encuentra caducado (issue #5).
+Datos de la cuenta autenticada (`UserService/GetCurrentUser`). Renueva el accessToken si lo encuentra caducado (issue #5). Si el accessToken y el refreshToken son rechazados (sesión revocada/expirada) responde **401** con `reason: session_expired`; si el fallo es transitorio devuelve el perfil cacheado con `"stale": true`.
 
 ```json
 { "session_token": "sess_…" }
@@ -114,9 +114,12 @@ Campos derivados y qué significan:
 
 - `ship.hp` — casco: es el **daño pendiente de reparar**, no un HP actual (issue #1).
 - `ship.shield` — **siempre 0 fuera de batalla** (issue #1); ver `shield_info`.
-- `immunity` — inmunidad PvP derivada de `ImmunityDate` (UTC): `{active: bool, until: "2026-10-04T19:06:36", raw: …}` (issue #4).
-- `shield_info.rooms` — las salas de escudo del usuario con su `capacity` del catálogo (el `MaxShield` del juego es `Σ capacity × 100` — issue #8).
-- `characters[].max_hp` — HP máximo derivado: interpolación `GetStatForLevel` sobre los stats del `CharacterDesign` (issue #2). **Sin bonus de gym** por ahora (issue #7, abierto).
+- `immunity` — inmunidad PvP derivada de `ImmunityDate` (UTC): `{active: bool, until: "2026-10-04T19:06:36", raw: …}` (issue #4). `active` es `false` en cuanto vence, así que el frontend decide el estado "vencida" por `until` (no por `active`) para que la alerta no desaparezca en el re-sync siguiente.
+- `shield_info.max_shield` / `ship.max_shield` — escudo máximo de hangar: `Σ capacity × 100` de las salas Shield (issue #8).
+- `shield_info.rooms` — las salas que aportan ese máximo, con su `capacity` del catálogo.
+- `characters[].max_hp` — HP máximo con gym: `round(base) * (100 + HpImprovement) // 100`; el base interpola `GetStatForLevel` sobre el `CharacterDesign` (issues #2 y #7). **Sin entrenamiento** conserva el base con un decimal (`6.3`, no `6`).
+- `characters[].base_max_hp` / `hp_gym_bonus` — base interpolado antes del bonus y porcentaje de gym, presentes cuando hay mejora (`null` sin gym).
+- Un `CharacterDesign` con `Hp`/`FinalHp`/`MaxCharacterLevel` no numérico o no finito no invalida el join: ese personaje queda sin enriquecer (`max_hp` 0, el frontend pinta "—") y el resto se calcula normal (issue #25). Los valores crudos se normalizan una sola vez en `designs._character_stats`, que avisa del `CharacterDesignId` descartado.
 - `rooms[].name/type/level/category` — resueltos del catálogo (p. ej. `"Med Bay Lv6"`, `"Reactor"`, `"Computer"`).
 
 Response (recortado):
@@ -125,7 +128,8 @@ Response (recortado):
 {
   "success": true,
   "shield_info": {
-    "note": "El escudo de la nave solo existe EN BATALLA… El equivalente fuera de batalla es la INMUNIDAD PvP (ImmunityDate)…",
+    "max_shield": 1700,
+    "note": "El escudo restante solo existe EN BATALLA… El equivalente fuera de batalla es la INMUNIDAD PvP…",
     "rooms": [
       { "room_id": 12345, "room_design_id": 2000,
         "name": "Shield Generator Lv15", "status": "Activate",
@@ -136,7 +140,7 @@ Response (recortado):
   "ship": {
     "ship_id": 8761013, "ship_name": "…", "ship_level": 14,
     "ship_design_id": 386, "ship_status": "Defending",
-    "hp": 39, "shield": 0, "power_score": 2446,
+    "hp": 39, "max_shield": 1700, "shield": 0, "power_score": 2446,
     "star_system_id": 8, "immunity_date": "2026-10-04T19:06:36",
     "status_start_date": "…", "update_date": "…",
     "characters_count": 17, "rooms_count": 25, "items_count": 40
@@ -144,7 +148,7 @@ Response (recortado):
   "characters": [
     { "character_id": 33001, "character_design_id": 30,
       "name": "Ninja rojo", "level": 33,
-      "hp": 0, "max_hp": 6.3, "shield": 0,
+      "hp": 0, "max_hp": 7, "base_max_hp": 6.3, "hp_gym_bonus": 20, "shield": 0,
       "race_id": 1, "weapon_design_id": 1002, "ability_design_id": 0,
       "room_id": 14001 }
   ],
